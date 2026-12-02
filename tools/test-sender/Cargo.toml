@@ -1,0 +1,10 @@
+[package]
+name = "test-sender"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A fake Mac host: streams ffmpeg (NVENC) output, to test the Windows client on one PC"
+
+[dependencies]
+proto.workspace = true

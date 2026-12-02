@@ -1,0 +1,109 @@
+# macbridge
+
+Your Mac on your PC's monitor, as if it were docked. The Mac gets an extended display that streams over Tailscale (Wi-Fi) to a borderless window or fullscreen on Windows. The PC's keyboard and mouse drive the Mac, and the Mac's sound plays in the PC's headset, all with as little delay as possible. See [PLAN.md](PLAN.md) for the design and the phases.
+
+**Status: MVP.** Video, keyboard and mouse, sound, and the extended display are built. The Windows app is tested end to end with the test sender; the Mac side compiles but hasn't been run on a real Mac yet, so expect rough edges there.
+
+## Run it
+
+You need a Mac (Apple silicon, macOS 13 or later) and a Windows 10/11 PC with a GPU that decodes HEVC. Both need Rust (`rustup`), and Tailscale on and signed in to the same tailnet.
+
+### On the Mac
+
+1. Install Rust: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
+2. Get the code and build and run the host:
+
+   ```sh
+   git clone https://github.com/TrygveDev/macbridge
+   cd macbridge
+   cargo run --release -p host-mac
+   ```
+
+3. The first time, macOS asks for two permissions for your terminal. Allow both, then run the host again:
+   - **Screen Recording** (picture and sound): System Settings › Privacy & Security › Screen & System Audio Recording.
+   - **Accessibility** (keyboard and mouse from the PC): System Settings › Privacy & Security › Accessibility.
+4. Set the Mac's keyboard layout (input source) to the same as the PC keyboard, for example Norwegian. Keys are sent by position, and the Mac turns them into characters.
+
+It listens on the Mac's Tailscale address (port 47900), so only your own devices can reach it. It only captures while the PC is connected.
+
+When the PC connects, macOS gets a new display, "macbridge", beside the built-in one. Drag it where you want it, or make it the main display, in System Settings › Displays; macOS remembers this. The display goes away 15 seconds after the PC disconnects.
+
+### On the PC
+
+```sh
+cargo run --release -p client-win
+```
+
+That runs `macbridge.exe`. Click the gear and pick your Mac from the list of Tailscale devices. It connects, and remembers the Mac for next time.
+
+## Using it
+
+While the picture streams, the mouse and keyboard belong to the Mac:
+- **Mouse:** the pointer over the picture is the Mac's pointer, in the Mac's shape, moved by Windows itself, so it never lags.
+- **Keyboard:** goes to the Mac whenever the macbridge window is active, including ⊞, Alt+Tab and Ctrl+Esc. Volume and media keys stay with Windows, since the sound plays here.
+- **Modifiers:** by default they sit where a Mac keyboard has them: Alt (next to the space bar) is ⌘, ⊞ is ⌥, Ctrl is ⌃. Alt+Tab is ⌘+Tab. You can switch to ⊞ = ⌘ under the gear.
+- **Leaving:** click another window, or minimize. The Mac lets go of every key and button when macbridge loses focus.
+
+**The controls** come up when you rest the pointer on the window's bottom edge, or press Ctrl+Alt+Shift+M:
+
+| Control | What it does |
+| --- | --- |
+| ═ | Drag to move the window. Not in fullscreen. |
+| ● name · ms | The connection. Green is direct; amber is connecting, or going through a Tailscale relay (slower); red is not connected. The number is the network round trip. |
+| `2560×1440 · 120 ˄` | **Resolution menu.** The extended display at 2560×1440 (60, 120 or 240 Hz, or HiDPI for sharper text), 1920×1080 or 4K. You can also mirror the Mac's built-in screen. It changes live. |
+| `60 Mbps · HEVC ˄` | Bitrate (20–200 Mbps) and codec (HEVC, or H.264 if HEVC stutters). |
+| STATS | Frame rate, latency, round trip, decode time, bitrate, lost/repaired frames, and the sound buffer. |
+| ⚙ | Which Mac, open in fullscreen, keyboard layout, sound on/off, and muting the Mac's speakers. |
+| – ⤢ ✕ | Minimize, fullscreen, and close. |
+
+**Shortcuts:** Ctrl+Alt+Shift+F toggles fullscreen, +M shows the controls, and +S toggles stats.
+
+Settings are saved in `%APPDATA%\macbridge\settings.json`.
+
+## Testing without the Mac
+
+`test-sender` stands in for the Mac. It streams an ffmpeg (NVENC) test pattern, or the desktop, using the same protocol. It also sends a pointer image and a short beep every second, and prints the keyboard and mouse input it receives:
+
+```sh
+cargo run -p test-sender -- --bind 127.0.0.1:47900 [--loss 2] [--source desktop]
+cargo run -p client-win -- --host 127.0.0.1 --stats
+```
+
+`--loss 2` drops 2% of video packets at random, to watch the error correction work.
+
+## How it works
+
+- **Mac (`crates/host-mac`):**
+  - A `CGVirtualDisplay` gives the PC a display of its own.
+  - ScreenCaptureKit captures it as NV12 frames, which go straight into the VideoToolbox hardware encoder. The encoder runs in real time, with no B-frames, low-latency rate control and keyframes on request.
+  - The Mac's sound comes from the same capture, as 16-bit PCM.
+  - The PC's input is replayed as Quartz events.
+  - The pointer's shape is read with `NSCursor`.
+- **Protocol (`crates/proto`):**
+  - Each frame is split into ≤1200-byte datagrams (to fit Tailscale's MTU) with Reed–Solomon parity.
+  - Nothing is retransmitted: after a loss, the client waits for a keyframe and asks for one.
+  - Clock sync gives the true capture-to-screen latency.
+- **PC (`crates/client-win`):**
+  - A low-level keyboard hook and the window procedure send input the moment it happens.
+  - Sound plays through WASAPI from an adaptive jitter buffer, which keeps only a few ms queued.
+  - The Windows HEVC decoder runs on the RTX GPU (DXVA, low-latency mode).
+  - A D3D11 video processor converts each frame and fits it to the window.
+  - Output goes to a DirectComposition swap chain under the gpui controls, presented the moment it's decoded.
+
+Measured on an RTX 5080 PC (test sender over loopback, 2560×1440 @ 120):
+- 120 fps, with 0.2 ms decode.
+- ~1.5–2 ms from encoded frame to screen.
+- 1–4 ms of sound buffered.
+- With 2% simulated packet loss, 958 of 960 damaged frames were repaired from parity.
+
+## If something's off on the Mac
+
+- **Keys or clicks do nothing:** Accessibility isn't allowed for the app running the host (your terminal). Allow it and restart the host.
+- **No extended display, only mirroring:** the host prints why. macOS may have refused the virtual display.
+- **The pointer lags like the picture:** this macOS doesn't share the pointer's shape, so the Mac draws it into the video. `--video-cursor` forces this mode.
+- **No sound on the PC with "Mute the Mac's speakers" on:** turn that switch off (and please open an issue). Capture should take the sound before the mute, but that's unverified on macOS 27.
+- **Wrong characters:** set the Mac's input source to the PC keyboard's layout. On an ANSI (US) keyboard, the key left of 1 may come out swapped with the § key.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Issues and pull requests are welcome.

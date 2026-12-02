@@ -1,0 +1,27 @@
+[package]
+name = "host-mac"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "macbridge for macOS: streams this Mac's screen to the Windows app over Tailscale"
+
+[[bin]]
+name = "macbridge-host"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+proto.workspace = true
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-media = { version = "0.3", features = ["objc2-core-audio-types"] }
+objc2-core-audio-types = "0.3"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSCursor", "NSImage", "NSGraphicsContext", "NSImageRep"] }
+miniz_oxide = "0.8"
+objc2-core-video = "0.3"
+objc2-core-graphics = "0.3"
+objc2-video-toolbox = "0.3"
+objc2-screen-capture-kit = "0.3"

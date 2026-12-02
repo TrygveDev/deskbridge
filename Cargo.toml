@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/proto", "crates/client-win", "crates/host-mac", "tools/test-sender"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/TrygveDev/macbridge"
+
+[workspace.dependencies]
+proto = { path = "crates/proto" }
+anyhow = "1"
+
+# The UI and the video path are unusably slow unoptimised, so even dev builds optimise.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

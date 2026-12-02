@@ -1,0 +1,12 @@
+[package]
+name = "proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "macbridge wire protocol: video shards with FEC, control messages, clock sync"
+
+[dependencies]
+miniz_oxide = "0.8"
+reed-solomon-simd = "3.1"
+socket2 = "0.6"

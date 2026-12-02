@@ -1,0 +1,385 @@
+//! The host's side of a session: one UDP socket, one client at a time. It answers the client's
+//! control messages (pings at once, on its own thread) and sends the frames it's given.
+
+use std::io;
+use std::net::{SocketAddr, UdpSocket};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::audio::AudioPacketizer;
+use crate::video::Packetizer;
+use crate::wire::{CURSOR_CHUNK, Codec, Control, InputEvent, MAX_DATAGRAM, Mode, PROTOCOL_VERSION};
+
+/// A client that's been silent this long is gone.
+pub const CLIENT_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamRequest {
+    pub codec: Codec,
+    pub bitrate_kbps: u32,
+    /// The mode wanted, or None for the host's default.
+    pub mode: Option<Mode>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StreamInfo {
+    pub codec: Codec,
+    pub mode: Mode,
+    /// What the mode menu offers.
+    pub modes: Vec<Mode>,
+}
+
+/// What the host app does when the client asks for something. Called on the session's thread.
+pub trait HostHandler: Send + Sync + 'static {
+    /// Start streaming as asked, or restart if already streaming (a new mode). Frames then go
+    /// to `HostSession::send_frame`; the first must be a keyframe.
+    fn start(&self, req: &StreamRequest) -> Result<StreamInfo, String>;
+    fn stop(&self);
+    /// Encode the next frame (or, if the screen is still, the last one again) as a keyframe.
+    fn keyframe(&self);
+    fn set_bitrate(&self, kbps: u32);
+    /// A key, button or wheel event from the PC, in order, once each.
+    fn input(&self, _event: &InputEvent) {}
+    /// The PC's pointer moved; 0..=65535 across the picture.
+    fn mouse_move(&self, _x: u16, _y: u16) {}
+    /// Whether the PC wants sound, and the Mac's speakers quiet. (false, false) when the PC
+    /// goes away.
+    fn audio(&self, _enabled: bool, _mute_mac: bool) {}
+}
+
+struct State {
+    client: Option<SocketAddr>,
+    last_seen: Instant,
+    request: Option<StreamRequest>,
+    fec_percent: u8,
+    /// The stream being sent: its StreamStart (resent if the client asks again) and packetizer.
+    started: Option<(Control, Control)>,
+    packetizer: Packetizer,
+    generation: u8,
+    /// Testing: throw away this share of video datagrams (per mille), as bad Wi-Fi would.
+    drop_per_mille: u32,
+    rng: u64,
+    /// Input events applied so far: the client's numbering (`epoch`) and the last one done.
+    input_epoch: u32,
+    input_applied: u32,
+    /// The pointer image, ready to send.
+    cursor: Vec<Control>,
+    cursor_serial: u32,
+    /// Sound: what the client asked for, and its packetizer.
+    audio: (bool, bool),
+    audio_packets: AudioPacketizer,
+}
+
+struct Inner {
+    socket: UdpSocket,
+    clock: fn() -> u64,
+    state: Mutex<State>,
+}
+
+#[derive(Clone)]
+pub struct HostSession {
+    inner: Arc<Inner>,
+}
+
+impl HostSession {
+    /// Binds the socket. `clock` is the host's microsecond clock, the one capture times use.
+    pub fn bind(addr: SocketAddr, clock: fn() -> u64) -> io::Result<HostSession> {
+        let socket = crate::net::udp_socket(addr)?;
+        socket.set_read_timeout(Some(Duration::from_millis(250)))?;
+        let state = State {
+            client: None,
+            last_seen: Instant::now(),
+            request: None,
+            fec_percent: 10,
+            started: None,
+            packetizer: Packetizer::new(Codec::Hevc, 0, 10),
+            generation: 0,
+            drop_per_mille: 0,
+            rng: 0x9E37_79B9_7F4A_7C15,
+            input_epoch: 0,
+            input_applied: 0,
+            cursor: Vec::new(),
+            cursor_serial: 0,
+            audio: (false, false),
+            audio_packets: AudioPacketizer::new(),
+        };
+        Ok(HostSession { inner: Arc::new(Inner { socket, clock, state: Mutex::new(state) }) })
+    }
+
+    /// Testing: drop `percent` % of video datagrams at random, to see FEC and recovery work.
+    pub fn simulate_loss(&self, percent: f32) {
+        self.inner.state.lock().unwrap().drop_per_mille = (percent * 10.0).clamp(0.0, 1000.0) as u32;
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.inner.socket.local_addr()
+    }
+
+    /// Whether a client is connected and streaming.
+    pub fn streaming(&self) -> bool {
+        self.inner.state.lock().unwrap().started.is_some()
+    }
+
+    /// Answers control messages on a thread of its own, forever.
+    pub fn spawn(&self, handler: Arc<dyn HostHandler>) {
+        let me = self.clone();
+        std::thread::Builder::new().name("host-control".into()).spawn(move || me.run(handler)).expect("spawn");
+    }
+
+    fn send_to(&self, msg: &Control, to: SocketAddr) {
+        let _ = self.inner.socket.send_to(&msg.encode(), to);
+    }
+
+    /// Sends an encoded (Annex B) frame to the client, if there is one. False if there isn't.
+    pub fn send_frame(&self, frame: &[u8], keyframe: bool, capture_us: u64) -> bool {
+        let mut s = self.inner.state.lock().unwrap();
+        let (Some(to), Some(_)) = (s.client, s.started.as_ref()) else { return false };
+        let socket = &self.inner.socket;
+        let State { packetizer, drop_per_mille, rng, .. } = &mut *s;
+        packetizer.packetize(frame, keyframe, capture_us, |d| {
+            if *drop_per_mille > 0 {
+                // xorshift64
+                *rng ^= *rng << 13;
+                *rng ^= *rng >> 7;
+                *rng ^= *rng << 17;
+                if (*rng % 1000) < *drop_per_mille as u64 {
+                    return;
+                }
+            }
+            // A full send buffer drops this datagram; parity may cover it, else a keyframe will.
+            let _ = socket.send_to(d, to);
+        });
+        true
+    }
+
+    /// Sends interleaved 48 kHz stereo, if the client wants sound. False if it doesn't.
+    pub fn send_audio(&self, samples: &[i16], capture_us: u64) -> bool {
+        let mut s = self.inner.state.lock().unwrap();
+        let (Some(to), Some(_), (true, _)) = (s.client, s.started.as_ref(), s.audio) else { return false };
+        let socket = &self.inner.socket;
+        s.audio_packets.push(samples, capture_us, |d| {
+            let _ = socket.send_to(d, to);
+        });
+        true
+    }
+
+    /// The Mac's pointer changed: `rgba` is width x height, straight alpha, in stream pixels.
+    pub fn set_cursor(&self, rgba: &[u8], width: u16, height: u16, hot_x: u16, hot_y: u16) {
+        let packed = miniz_oxide::deflate::compress_to_vec(rgba, 6);
+        let mut s = self.inner.state.lock().unwrap();
+        s.cursor_serial = s.cursor_serial.wrapping_add(1);
+        let serial = s.cursor_serial;
+        let chunks: Vec<&[u8]> = if packed.is_empty() { vec![&[]] } else { packed.chunks(CURSOR_CHUNK).collect() };
+        if chunks.len() > u8::MAX as usize {
+            return; // absurdly big; keep the last one
+        }
+        let count = chunks.len() as u8;
+        s.cursor = chunks
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Control::Cursor {
+                serial,
+                index: i as u8,
+                count,
+                width,
+                height,
+                hot_x,
+                hot_y,
+                data: c.to_vec(),
+            })
+            .collect();
+        if let (Some(to), Some(_)) = (s.client, s.started.as_ref()) {
+            let msgs = s.cursor.clone();
+            drop(s);
+            for m in &msgs {
+                self.send_to(m, to);
+            }
+        }
+    }
+
+    fn send_cursor(&self, to: SocketAddr) {
+        let msgs = self.inner.state.lock().unwrap().cursor.clone();
+        for m in &msgs {
+            self.send_to(m, to);
+        }
+    }
+
+    /// The client is gone: let go of its keys, and give the Mac its sound back.
+    fn client_gone(&self, handler: &dyn HostHandler) {
+        {
+            let mut s = self.inner.state.lock().unwrap();
+            s.client = None;
+            s.started = None;
+            s.audio = (false, false);
+            s.audio_packets.reset();
+        }
+        handler.input(&InputEvent::ReleaseAll);
+        handler.audio(false, false);
+        handler.stop();
+    }
+
+    fn run(&self, handler: Arc<dyn HostHandler>) {
+        let mut buf = [0u8; MAX_DATAGRAM];
+        loop {
+            let got = self.inner.socket.recv_from(&mut buf);
+            let now = Instant::now();
+            // A client gone quiet: stop streaming to it.
+            let timed_out = {
+                let s = self.inner.state.lock().unwrap();
+                let gone = s.client.is_some() && now.duration_since(s.last_seen) > CLIENT_TIMEOUT;
+                if gone {
+                    eprintln!("client {:?} timed out", s.client);
+                }
+                gone
+            };
+            if timed_out {
+                self.client_gone(&*handler);
+            }
+            let Ok((n, from)) = got else { continue };
+            let Some(msg) = Control::decode(&buf[..n]) else { continue };
+            self.handle(msg, from, now, &*handler);
+        }
+    }
+
+    fn handle(&self, msg: Control, from: SocketAddr, now: Instant, handler: &dyn HostHandler) {
+        // Pings first and fast: their round trip is the clock measurement.
+        if let Control::Ping { client_us } = msg {
+            self.send_to(&Control::Pong { client_us, host_us: (self.inner.clock)() }, from);
+        }
+        let current = {
+            let mut s = self.inner.state.lock().unwrap();
+            if s.client == Some(from) {
+                s.last_seen = now;
+            }
+            s.client
+        };
+        match msg {
+            Control::Hello { version, codec, bitrate_kbps, fec_percent, mode } => {
+                if version != PROTOCOL_VERSION {
+                    let why = format!("version mismatch: host {PROTOCOL_VERSION}, client {version}");
+                    self.send_to(&Control::Bye(why), from);
+                    return;
+                }
+                let req = StreamRequest { codec, bitrate_kbps, mode };
+                {
+                    let mut s = self.inner.state.lock().unwrap();
+                    // The same client repeating itself (its hello crossed our answer): answer again.
+                    if s.client == Some(from) && s.request.as_ref() == Some(&req)
+                        && let Some((start, modes)) = s.started.clone() {
+                            drop(s);
+                            self.send_to(&start, from);
+                            self.send_to(&modes, from);
+                            return;
+                        }
+                    if current.is_some() && current != Some(from) {
+                        eprintln!("new client {from} replaces {current:?}");
+                    }
+                    s.client = Some(from);
+                    s.last_seen = now;
+                    s.fec_percent = fec_percent.min(100);
+                }
+                self.start(req, from, handler);
+            }
+            _ if current != Some(from) => {} // not our client
+            Control::SetMode(mode) => {
+                let req = {
+                    let s = self.inner.state.lock().unwrap();
+                    s.request.clone().map(|r| StreamRequest { mode: Some(mode), ..r })
+                };
+                if let Some(req) = req {
+                    self.start(req, from, handler);
+                }
+            }
+            Control::SetBitrate(kbps) => {
+                if let Some(r) = self.inner.state.lock().unwrap().request.as_mut() {
+                    r.bitrate_kbps = kbps;
+                }
+                handler.set_bitrate(kbps);
+            }
+            Control::KeyframeRequest => handler.keyframe(),
+            Control::Bye(_) => self.client_gone(handler),
+            Control::Input { epoch, first_seq, events } => {
+                let mut due = Vec::new();
+                let ack = {
+                    let mut s = self.inner.state.lock().unwrap();
+                    let behind = first_seq.wrapping_sub(s.input_applied.wrapping_add(1)) as i32;
+                    // A new numbering, or events the client gave up on: carry on from these.
+                    if s.input_epoch != epoch || behind > 0 {
+                        s.input_epoch = epoch;
+                        s.input_applied = first_seq.wrapping_sub(1);
+                    }
+                    for (i, e) in events.iter().enumerate() {
+                        let seq = first_seq.wrapping_add(i as u32);
+                        if seq == s.input_applied.wrapping_add(1) {
+                            due.push(*e);
+                            s.input_applied = seq;
+                        }
+                    }
+                    s.input_applied
+                };
+                for e in &due {
+                    handler.input(e);
+                }
+                self.send_to(&Control::InputAck { epoch, seq: ack }, from);
+            }
+            Control::MouseMove { x, y } => handler.mouse_move(x, y),
+            Control::CursorRequest => self.send_cursor(from),
+            Control::Audio { enabled, mute_mac } => {
+                let changed = {
+                    let mut s = self.inner.state.lock().unwrap();
+                    let changed = s.audio != (enabled, mute_mac);
+                    s.audio = (enabled, mute_mac);
+                    if !enabled {
+                        s.audio_packets.reset();
+                    }
+                    changed
+                };
+                if changed {
+                    handler.audio(enabled, mute_mac);
+                }
+            }
+            Control::Heartbeat | Control::Ping { .. } => {}
+            // Host-to-client messages; a client doesn't send these.
+            Control::StreamStart { .. }
+            | Control::Modes { .. }
+            | Control::Pong { .. }
+            | Control::InputAck { .. }
+            | Control::Cursor { .. } => {}
+        }
+    }
+
+    fn start(&self, req: StreamRequest, to: SocketAddr, handler: &dyn HostHandler) {
+        {
+            // No frames while the stream is being (re)built: they'd belong to the old one.
+            let mut s = self.inner.state.lock().unwrap();
+            s.started = None;
+        }
+        match handler.start(&req) {
+            Ok(info) => {
+                let mut s = self.inner.state.lock().unwrap();
+                s.generation = s.generation.wrapping_add(1);
+                s.packetizer = Packetizer::new(info.codec, s.generation, s.fec_percent);
+                let start = Control::StreamStart {
+                    generation: s.generation,
+                    codec: info.codec,
+                    mode: info.mode,
+                    bitrate_kbps: req.bitrate_kbps,
+                };
+                let modes = Control::Modes { current: info.mode, modes: info.modes };
+                s.started = Some((start.clone(), modes.clone()));
+                s.request = Some(req);
+                drop(s);
+                eprintln!("streaming {} {} to {to}", info.codec.name(), info.mode.label());
+                self.send_to(&start, to);
+                self.send_to(&modes, to);
+                self.send_cursor(to);
+            }
+            Err(why) => {
+                eprintln!("couldn't start the stream: {why}");
+                self.send_to(&Control::Bye(why), to);
+                let mut s = self.inner.state.lock().unwrap();
+                s.client = None;
+            }
+        }
+    }
+}
