@@ -354,7 +354,17 @@ impl HostSession {
             let mut s = self.inner.state.lock().unwrap();
             s.started = None;
         }
-        match handler.start(&req) {
+        let result = handler.start(&req);
+        {
+            // Building the stream can take a while (a new display, the capture starting), and
+            // the client's messages wait meanwhile: that time isn't the client being silent.
+            // Counted, it timed the client out, and its queued hellos restarted it over and over.
+            let mut s = self.inner.state.lock().unwrap();
+            if s.client == Some(to) {
+                s.last_seen = Instant::now();
+            }
+        }
+        match result {
             Ok(info) => {
                 let mut s = self.inner.state.lock().unwrap();
                 s.generation = s.generation.wrapping_add(1);
