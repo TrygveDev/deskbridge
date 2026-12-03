@@ -106,13 +106,12 @@ jobs:
       - name: Installer (Inno Setup)
         shell: pwsh
         run: |
-          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
-          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          # The runner image has Inno Setup 6 (6.7.1 in windows-2025 images); the script needs 6.6+.
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
             choco install innosetup --no-progress -y
-            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           }
-          "Inno Setup $((Get-Item $iscc).VersionInfo.ProductVersion) ($iscc)"
+          "Inno Setup $((Get-Item $iscc).VersionInfo.ProductVersion)"
           & $iscc /Qp "/DAppVersion=$env:VERSION" "/DAppVersionNumeric=$env:NUMERIC" `
             "/DSourceExe=$PWD\target\release\deskbridge.exe" "/DOutputDir=$PWD\dist" `
             packaging\windows\deskbridge.iss

@@ -16,8 +16,25 @@ using System;
 using System.Runtime.InteropServices;
 public static class ShotWin {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+    public delegate bool EnumProc(IntPtr h, IntPtr p);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr p);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+    // Visible top-level windows, as "handle|class|title" lines.
+    public static string[] List() {
+        var list = new System.Collections.Generic.List<string>();
+        EnumWindows((h, p) => {
+            RECT r;
+            if (!IsWindowVisible(h) || !GetWindowRect(h, out r) || r.R - r.L < 100 || r.B - r.T < 100) return true;
+            var t = new System.Text.StringBuilder(256); GetWindowText(h, t, 256);
+            var c = new System.Text.StringBuilder(256); GetClassName(h, c, 256);
+            list.Add(h.ToInt64() + "|" + c + "|" + t);
+            return true;
+        }, IntPtr.Zero);
+        return list.ToArray();
+    }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -33,16 +50,19 @@ if (-not (Test-Path $personalize)) { New-Item $personalize | Out-Null }
 Set-ItemProperty $personalize AppsUseLightTheme ([int]($Theme -eq 'light'))
 Set-ItemProperty $personalize SystemUsesLightTheme ([int]($Theme -eq 'light'))
 
-# The first dialog is a task dialog (#32770); the wizard is Inno Setup's TWizardForm.
-function Wait-Window([string] $Class, [string] $Title, [int] $Seconds = 60) {
+# The setup's windows are titled "Install Deskbridge": first the who-is-it-for dialog, then the
+# wizard (class TWizardForm).
+function Wait-Window([bool] $Wizard, [int] $Seconds = 60) {
     $deadline = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $deadline) {
-        # [NullString]: PowerShell would pass $null as "", which only matches untitled windows.
-        $h = if ($Title) { [ShotWin]::FindWindow($Class, $Title) } else { [ShotWin]::FindWindow($Class, [NullString]::Value) }
-        if ($h -ne [IntPtr]::Zero -and [ShotWin]::IsWindowVisible($h)) { return $h }
+        foreach ($line in [ShotWin]::List()) {
+            $h, $class, $title = $line.Split('|', 3)
+            if ($title -eq 'Install Deskbridge' -and (($class -eq 'TWizardForm') -eq $Wizard)) { return [IntPtr][long]$h }
+        }
         Start-Sleep -Milliseconds 250
     }
-    throw "no $Class window within $Seconds s"
+    [ShotWin]::List() | Where-Object { $_ -notlike '*||' } | Write-Host
+    throw "no setup window (wizard: $Wizard) within $Seconds s"
 }
 function Save-Window([IntPtr] $Handle, [string] $Name) {
     [ShotWin]::SetForegroundWindow($Handle) | Out-Null
@@ -70,12 +90,12 @@ function Press-Enter([IntPtr] $Handle) {
     Start-Sleep -Milliseconds 1200
 }
 
-$setup = Start-Process $Setup -PassThru
+$proc = Start-Process $Setup -PassThru
 try {
-    $who = Wait-Window '#32770' 'Install Deskbridge'
+    $who = Wait-Window $false
     Save-Window $who '1-who'
     Press-Enter $who                    # Just for me (the default)
-    $w = Wait-Window 'TWizardForm' $null
+    $w = Wait-Window $true
     Save-Window $w '2-welcome'
     Press-Enter $w                      # Next
     Save-Window $w '3-folder'
@@ -85,7 +105,7 @@ try {
     Start-Sleep -Seconds 8              # installing takes a second or two
     Save-Window $w '5-finished'
     Press-Enter $w                      # Finish (opens Deskbridge)
-    $setup.WaitForExit(60000) | Out-Null
+    $proc.WaitForExit(60000) | Out-Null
 } catch {
     Save-Screen 'error'
     throw
@@ -97,7 +117,7 @@ try {
         Start-Process $un -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
         for ($i = 0; $i -lt 60 -and (Test-Path "$env:LOCALAPPDATA\Programs\Deskbridge\deskbridge.exe"); $i++) { Start-Sleep 1 }
     }
-    if (-not $setup.HasExited) { Stop-Process -Id $setup.Id -Force -ErrorAction SilentlyContinue }
+    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
     Get-Process | Where-Object { $_.ProcessName -like 'Deskbridge-*-setup*' } | Stop-Process -Force -ErrorAction SilentlyContinue
     Set-ItemProperty $personalize AppsUseLightTheme 1
     Set-ItemProperty $personalize SystemUsesLightTheme 1
