@@ -975,6 +975,9 @@ pub fn run(args: Args) {
         };
         cx.open_window(options, |window, cx| {
             let native = platform::attach(window, &shared);
+            // On Linux the clipboard is gpui's, watched from its foreground thread.
+            #[cfg(target_os = "linux")]
+            platform::clipboard::attach(cx);
             let view = cx.new(|cx| {
                 // Redraw when another thread has news.
                 cx.spawn(async move |this, cx| {

@@ -1400,6 +1400,7 @@ dependencies = [
  "dispatch2",
  "futures",
  "gpui",
+ "image",
  "miniz_oxide 0.8.9",
  "objc2",
  "objc2-app-kit",

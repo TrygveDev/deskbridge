@@ -1,6 +1,9 @@
 //! Viewer pieces that work wherever gpui does: input from gpui's events, no native hooks.
 //! The macOS and Linux modules build on these and replace what they do better natively.
 
+// Linux has its own `Native` and clipboard now; macOS still uses these.
+#![cfg_attr(target_os = "linux", allow(dead_code))]
+
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
