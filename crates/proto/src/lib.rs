@@ -7,6 +7,7 @@
 pub mod annexb;
 pub mod audio;
 pub mod client;
+pub mod clipboard;
 pub mod clock;
 pub mod host;
 pub mod net;
@@ -32,6 +33,7 @@ mod session_tests {
         keyframes: AtomicU32,
         inputs: Mutex<Vec<InputEvent>>,
         audio: Mutex<Vec<(bool, bool)>>,
+        clipboard: Mutex<Vec<String>>,
     }
 
     impl HostHandler for Fake {
@@ -51,6 +53,49 @@ mod session_tests {
         fn audio(&self, enabled: bool, mute_mac: bool) {
             self.audio.lock().unwrap().push((enabled, mute_mac));
         }
+        fn clipboard(&self, text: String) {
+            self.clipboard.lock().unwrap().push(text);
+        }
+    }
+
+    #[test]
+    fn clipboard_text_goes_both_ways_over_loopback() {
+        let host = HostSession::bind("127.0.0.1:0".parse().unwrap(), clock).unwrap();
+        let fake = Arc::new(Fake::default());
+        host.spawn(fake.clone());
+        let mut client = Client::connect(ClientConfig {
+            host: host.local_addr().unwrap(),
+            codec: Codec::Hevc,
+            bitrate_kbps: 20_000,
+            fec_percent: 10,
+            mode: None,
+            arrangement: Default::default(),
+            audio: false,
+            mute_mac: false,
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !client.started() && Instant::now() < deadline {
+            client.poll(&mut |_| {});
+        }
+        assert!(client.started(), "never started");
+
+        // PC → Mac, several chunks' worth.
+        let long: String = (0..30_000u32).map(|i| char::from_u32(0x30 + i * 31 % 75).unwrap()).collect::<String>() + " æøå 😀";
+        client.send_clipboard(&long);
+        // Mac → PC.
+        host.send_clipboard("from the Mac: \u{2318}C");
+        let mut got = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (got.is_none() || fake.clipboard.lock().unwrap().is_empty()) && Instant::now() < deadline {
+            client.poll(&mut |e| {
+                if let ClientEvent::Clipboard(t) = e {
+                    got = Some(t);
+                }
+            });
+        }
+        assert_eq!(got.as_deref(), Some("from the Mac: \u{2318}C"));
+        assert_eq!(fake.clipboard.lock().unwrap().as_slice(), [long]);
     }
 
     fn clock() -> u64 {

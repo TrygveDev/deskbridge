@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::audio::AudioReceiver;
+use crate::clipboard::ClipboardSync;
 use crate::clock::{ClockSync, MonoClock};
 use crate::video::{Frame, ReassemblyStats, Reassembler};
 use crate::wire::{
@@ -60,6 +61,8 @@ pub enum ClientEvent {
     Cursor(CursorImage),
     /// Sound: interleaved 48 kHz stereo, in order.
     Audio(Vec<i16>),
+    /// Text copied on the Mac, for this side's clipboard.
+    Clipboard(String),
     /// The host ended the session or stopped answering. The client keeps saying hello, so it
     /// reconnects by itself when the host is back.
     Ended(String),
@@ -224,6 +227,7 @@ pub struct Client {
     cursor_done: Option<u32>,
     last_cursor_request: Option<Instant>,
     audio: AudioReceiver,
+    clipboard: ClipboardSync,
 }
 
 impl Client {
@@ -258,6 +262,7 @@ impl Client {
             cursor_done: None,
             last_cursor_request: None,
             audio: AudioReceiver::default(),
+            clipboard: ClipboardSync::new(),
         })
     }
 
@@ -331,6 +336,16 @@ impl Client {
         }
     }
 
+    /// Text copied on this side: to the Mac's clipboard, while streaming.
+    pub fn send_clipboard(&mut self, text: &str) {
+        if !self.started {
+            return;
+        }
+        for m in self.clipboard.send(text, Instant::now()) {
+            self.send(&m);
+        }
+    }
+
     pub fn set_bitrate(&mut self, kbps: u32) {
         self.cfg.bitrate_kbps = kbps;
         if self.started {
@@ -361,6 +376,9 @@ impl Client {
     fn set_started(&mut self, started: bool) {
         self.started = started;
         self.input.set_live(started);
+        if !started {
+            self.clipboard.reset();
+        }
     }
 
     fn due(last: Option<Instant>, every: Duration, now: Instant) -> bool {
@@ -439,6 +457,16 @@ impl Client {
             }
             Control::Modes { current, modes } => emit(ClientEvent::Modes { current, modes }),
             Control::InputAck { epoch, seq } => self.input.acked(epoch, seq),
+            Control::Clipboard { serial, index, count, data } => {
+                let (ack, text) = self.clipboard.receive(serial, index, count, data);
+                if let Some(ack) = ack {
+                    self.send(&ack);
+                }
+                if let Some(text) = text {
+                    emit(ClientEvent::Clipboard(text));
+                }
+            }
+            Control::ClipboardAck { serial } => self.clipboard.acked(serial),
             Control::Cursor { serial, index, count, width, height, hot_x, hot_y, data } => {
                 self.cursor_part(serial, index, count, (width, height), (hot_x, hot_y), data, emit);
             }
@@ -509,6 +537,9 @@ impl Client {
 
     fn timers(&mut self, now: Instant, emit: &mut impl FnMut(ClientEvent)) {
         self.input.resend_due(now);
+        for m in self.clipboard.resend(now) {
+            self.send(&m);
+        }
         if self.started
             && self.cursor.as_ref().is_some_and(|p| now.duration_since(p.since) >= CURSOR_RETRY)
             && Self::due(self.last_cursor_request, CURSOR_RETRY, now)

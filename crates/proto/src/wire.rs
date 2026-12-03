@@ -3,7 +3,7 @@
 //! Video frames travel as shards (see `video`); everything else is a `Control` message.
 //! Datagrams stay under `MAX_DATAGRAM` so they fit Tailscale's 1280-byte MTU unfragmented.
 
-pub const PROTOCOL_VERSION: u8 = 3;
+pub const PROTOCOL_VERSION: u8 = 4;
 pub const DEFAULT_PORT: u16 = 47_900;
 
 /// Largest datagram sent. Tailscale's interface MTU is 1280: minus the IPv6 (40) and UDP (8)
@@ -178,6 +178,8 @@ pub const MAX_MODES: usize = 64;
 pub const MAX_INPUT_EVENTS: usize = 64;
 /// Cursor image bytes per `Cursor` message.
 pub const CURSOR_CHUNK: usize = 1024;
+/// Clipboard bytes (deflated text) per `Clipboard` message.
+pub const CLIPBOARD_CHUNK: usize = 1024;
 
 /// Mouse buttons, as the wire numbers them.
 pub const BUTTON_LEFT: u8 = 0;
@@ -245,6 +247,11 @@ pub enum Control {
     Audio { enabled: bool, mute_mac: bool },
     /// Client → host: arrange the displays so (answered by a new `StreamStart`).
     SetArrangement(Arrangement),
+    /// Either way: part of the text just copied on the sender's side. The text is UTF-8,
+    /// deflated, then cut into `count` chunks; sent again until acknowledged.
+    Clipboard { serial: u32, index: u16, count: u16, data: Vec<u8> },
+    /// Either way: clipboard text `serial` arrived whole.
+    ClipboardAck { serial: u32 },
 }
 
 const C_HELLO: u8 = 1;
@@ -264,6 +271,8 @@ const C_CURSOR: u8 = 14;
 const C_CURSOR_REQUEST: u8 = 15;
 const C_AUDIO: u8 = 16;
 const C_SET_ARRANGEMENT: u8 = 17;
+const C_CLIPBOARD: u8 = 18;
+const C_CLIPBOARD_ACK: u8 = 19;
 
 fn put_mode(out: &mut Vec<u8>, m: &Mode) {
     out.extend_from_slice(&m.width.to_le_bytes());
@@ -440,6 +449,19 @@ impl Control {
                 out.push(C_AUDIO);
                 out.push(*enabled as u8 | (*mute_mac as u8) << 1);
             }
+            Control::Clipboard { serial, index, count, data } => {
+                out.push(C_CLIPBOARD);
+                out.extend_from_slice(&serial.to_le_bytes());
+                out.extend_from_slice(&index.to_le_bytes());
+                out.extend_from_slice(&count.to_le_bytes());
+                let n = data.len().min(CLIPBOARD_CHUNK);
+                out.extend_from_slice(&(n as u16).to_le_bytes());
+                out.extend_from_slice(&data[..n]);
+            }
+            Control::ClipboardAck { serial } => {
+                out.push(C_CLIPBOARD_ACK);
+                out.extend_from_slice(&serial.to_le_bytes());
+            }
             Control::SetArrangement(a) => {
                 out.push(C_SET_ARRANGEMENT);
                 out.push(*a as u8);
@@ -509,6 +531,12 @@ impl Control {
                 Control::Audio { enabled: f & 1 != 0, mute_mac: f & 2 != 0 }
             }
             C_SET_ARRANGEMENT => Control::SetArrangement(Arrangement::from_u8(r.u8()?)?),
+            C_CLIPBOARD => {
+                let (serial, index, count) = (r.u32()?, r.u16()?, r.u16()?);
+                let n = r.u16()? as usize;
+                Control::Clipboard { serial, index, count, data: r.take(n)?.to_vec() }
+            }
+            C_CLIPBOARD_ACK => Control::ClipboardAck { serial: r.u32()? },
             _ => return None,
         };
         Some(msg)
@@ -567,6 +595,8 @@ mod tests {
             Control::Audio { enabled: true, mute_mac: false },
             Control::Audio { enabled: false, mute_mac: true },
             Control::SetArrangement(Arrangement::Extend),
+            Control::Clipboard { serial: 7, index: 2, count: 3, data: vec![9; CLIPBOARD_CHUNK] },
+            Control::ClipboardAck { serial: u32::MAX },
         ];
         for m in msgs {
             let bytes = m.encode();

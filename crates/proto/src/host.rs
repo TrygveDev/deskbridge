@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::audio::AudioPacketizer;
+use crate::clipboard::ClipboardSync;
 use crate::video::Packetizer;
 use crate::wire::{Arrangement, CURSOR_CHUNK, Codec, Control, InputEvent, MAX_DATAGRAM, Mode, PROTOCOL_VERSION};
 
@@ -69,6 +70,8 @@ pub trait HostHandler: Send + Sync + 'static {
     /// Whether the PC wants sound, and the Mac's speakers quiet. (false, false) when the PC
     /// goes away.
     fn audio(&self, _enabled: bool, _mute_mac: bool) {}
+    /// Text copied on the PC, for the Mac's clipboard.
+    fn clipboard(&self, _text: String) {}
 }
 
 struct State {
@@ -92,6 +95,8 @@ struct State {
     /// Sound: what the client asked for, and its packetizer.
     audio: (bool, bool),
     audio_packets: AudioPacketizer,
+    /// Text copied on either side, on its way.
+    clipboard: ClipboardSync,
 }
 
 struct Inner {
@@ -335,6 +340,7 @@ impl HostSession {
             cursor_serial: 0,
             audio: (false, false),
             audio_packets: AudioPacketizer::new(),
+            clipboard: ClipboardSync::new(),
         };
         let inner = Inner {
             socket,
@@ -417,6 +423,18 @@ impl HostSession {
         true
     }
 
+    /// Text copied on the Mac: to the PC's clipboard, if one is streaming.
+    pub fn send_clipboard(&self, text: &str) {
+        let (to, msgs) = {
+            let mut s = self.inner.state.lock().unwrap();
+            let (Some(to), Some(_)) = (s.client, s.started.as_ref()) else { return };
+            (to, s.clipboard.send(text, Instant::now()))
+        };
+        for m in &msgs {
+            self.send_to(m, to);
+        }
+    }
+
     /// Sends interleaved 48 kHz stereo, if the client wants sound. False if it doesn't.
     pub fn send_audio(&self, samples: &[i16], capture_us: u64) -> bool {
         let mut s = self.inner.state.lock().unwrap();
@@ -477,6 +495,7 @@ impl HostSession {
             s.started = None;
             s.audio = (false, false);
             s.audio_packets.reset();
+            s.clipboard.reset();
         }
         handler.input(&InputEvent::ReleaseAll);
         handler.audio(false, false);
@@ -499,6 +518,16 @@ impl HostSession {
             };
             if timed_out {
                 self.client_gone(&*handler);
+            }
+            // Clipboard text not yet acknowledged goes again.
+            let resend = {
+                let mut s = self.inner.state.lock().unwrap();
+                s.client.filter(|_| s.started.is_some()).map(|to| (to, s.clipboard.resend(now)))
+            };
+            if let Some((to, msgs)) = resend {
+                for m in &msgs {
+                    self.send_to(m, to);
+                }
             }
             let Ok((n, from)) = got else { continue };
             let Some(msg) = Control::decode(&buf[..n]) else { continue };
@@ -604,6 +633,16 @@ impl HostSession {
             }
             Control::MouseMove { x, y } => handler.mouse_move(x, y),
             Control::CursorRequest => self.send_cursor(from),
+            Control::Clipboard { serial, index, count, data } => {
+                let (ack, text) = self.inner.state.lock().unwrap().clipboard.receive(serial, index, count, data);
+                if let Some(ack) = ack {
+                    self.send_to(&ack, from);
+                }
+                if let Some(text) = text {
+                    handler.clipboard(text);
+                }
+            }
+            Control::ClipboardAck { serial } => self.inner.state.lock().unwrap().clipboard.acked(serial),
             Control::Audio { enabled, mute_mac } => {
                 let changed = {
                     let mut s = self.inner.state.lock().unwrap();

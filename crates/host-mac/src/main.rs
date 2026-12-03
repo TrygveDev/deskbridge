@@ -16,6 +16,8 @@ mod awdl;
 #[cfg(target_os = "macos")]
 mod capture;
 #[cfg(target_os = "macos")]
+mod clipboard;
+#[cfg(target_os = "macos")]
 mod cursor;
 #[cfg(target_os = "macos")]
 mod encoder;
@@ -48,6 +50,7 @@ mod host {
 
     use crate::awdl::Awdl;
     use crate::capture::{self, Capture, Display};
+    use crate::clipboard::{Clipboard, FromPc};
     use crate::encoder::{Encoder, Feeder};
     use crate::input::{self, Injector};
     use crate::layout;
@@ -125,6 +128,8 @@ mod host {
         screen: Mutex<Option<(u32, Vec<Mode>)>>,
         /// AirDrop's Wi-Fi link, off while the PC streams (None: left alone).
         awdl: Option<Awdl>,
+        /// Text copied on the PC, for the main thread to put on the Mac's clipboard.
+        clipboard: FromPc,
     }
 
     impl Host {
@@ -278,6 +283,10 @@ mod host {
             self.input.mouse_move(x, y);
         }
 
+        fn clipboard(&self, text: String) {
+            self.clipboard.put(text);
+        }
+
         fn audio(&self, enabled: bool, mute_mac: bool) {
             let mut mute = self.mute.lock().unwrap();
             if enabled && mute_mac {
@@ -378,6 +387,8 @@ mod host {
         let cursor_scale = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let cursor_shapes = Arc::new(AtomicBool::new(shapes));
         let injector = Arc::new(Injector::new(pc_keyboard));
+        let from_pc = FromPc::default();
+        let mut clipboard = Clipboard::new(from_pc.clone());
         let host = Arc::new(Host {
             session: session.clone(),
             running: Mutex::new(None),
@@ -389,6 +400,7 @@ mod host {
             mute: Mutex::new(None),
             screen: Mutex::new(screen),
             awdl: (!keep_awdl).then(Awdl::start),
+            clipboard: from_pc.clone(),
         });
         session.spawn(host);
 
@@ -411,6 +423,7 @@ mod host {
                     eprintln!("keyboard: the PC's {} layout, typed on {}", pc.name, id.unwrap_or_default());
                 }
             }
+            clipboard.poll(session.streaming(), |text| session.send_clipboard(text));
             if !cursor_shapes.load(Ordering::Relaxed) {
                 continue;
             }
