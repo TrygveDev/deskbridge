@@ -46,7 +46,8 @@ fn keys(rows: &[(&'static str, &'static str)]) -> gpui::Div {
             .items_center()
             .gap(px(12.))
             .child(
-                div().w(px(180.)).flex_none().child(
+                // Key combinations as a key cap as wide as its text; gestures as plain text.
+                div().w(px(180.)).flex_none().flex().child(if k.contains('+') {
                     div()
                         .px(px(7.))
                         .py(px(3.))
@@ -56,8 +57,10 @@ fn keys(rows: &[(&'static str, &'static str)]) -> gpui::Div {
                         .border_color(rgb(ui::LINE))
                         .text_size(px(12.))
                         .text_color(rgb(ui::TEXT))
-                        .child(*k),
-                ),
+                        .child(*k)
+                } else {
+                    div().py(px(3.)).text_size(px(13.)).text_color(rgb(ui::TEXT)).child(*k)
+                }),
             )
             .child(ui::body(*what).flex_1().min_w(px(0.)))
     }))
