@@ -1,7 +1,7 @@
 //! macbridge for macOS: streams this Mac's screen and sound to the macbridge app on a Windows
 //! PC over Tailscale, and takes the PC's keyboard and mouse.
 //!
-//!     macbridge-host [--bind IP:PORT] [--video-cursor] [--pc-keyboard norwegian|mac]
+//!     macbridge-host [--bind IP:PORT] [--video-cursor] [--pc-keyboard norwegian|mac] [--keep-awdl]
 //!
 //! It listens on this Mac's Tailscale address (so only your tailnet can reach it) and waits
 //! for the Windows app; it only captures while a viewer is connected.
@@ -11,6 +11,8 @@ fn main() {
     eprintln!("macbridge-host runs on macOS.");
 }
 
+#[cfg(target_os = "macos")]
+mod awdl;
 #[cfg(target_os = "macos")]
 mod capture;
 #[cfg(target_os = "macos")]
@@ -44,6 +46,7 @@ mod host {
     use proto::host::{HostHandler, HostSession, StreamInfo, StreamRequest};
     use proto::{Arrangement, DEFAULT_PORT, InputEvent, Mode};
 
+    use crate::awdl::Awdl;
     use crate::capture::{self, Capture, Display};
     use crate::encoder::{Encoder, Feeder};
     use crate::input::{self, Injector};
@@ -120,6 +123,8 @@ mod host {
         /// screen of its own: mirroring the extended display, ScreenCaptureKit doesn't list it,
         /// and its mode is the extended display's.
         screen: Mutex<Option<(u32, Vec<Mode>)>>,
+        /// AirDrop's Wi-Fi link, off while the PC streams (None: left alone).
+        awdl: Option<Awdl>,
     }
 
     impl Host {
@@ -164,6 +169,9 @@ mod host {
         fn start(&self, req: &StreamRequest) -> Result<StreamInfo, String> {
             self.stop_capture();
             self.epoch.fetch_add(1, Ordering::Relaxed);
+            if let Some(a) = &self.awdl {
+                a.streaming(true);
+            }
             let (screen, builtin) = self.screen()?;
             let mut modes = extended_modes();
             modes.extend(builtin);
@@ -235,6 +243,9 @@ mod host {
 
         fn stop(&self) {
             self.stop_capture();
+            if let Some(a) = &self.awdl {
+                a.streaming(false);
+            }
             // Keep the extended display a while, in case the PC is back in a moment.
             let epoch = self.epoch.fetch_add(1, Ordering::Relaxed) + 1;
             let (display, current) = (self.display.clone(), self.epoch.clone());
@@ -294,6 +305,9 @@ mod host {
 
     pub fn main() {
         let all: Vec<String> = std::env::args().skip(1).collect();
+        if all.first().map(String::as_str) == Some("--awdl-guard") {
+            std::process::exit(crate::awdl::guard_main());
+        }
         if all.first().map(String::as_str) == Some("--pick-mode") {
             std::process::exit(crate::vdisplay::pick_mode_main(&all[1..]));
         }
@@ -302,6 +316,7 @@ mod host {
         }
         let mut bind: Option<SocketAddr> = None;
         let mut video_cursor = false;
+        let mut keep_awdl = false;
         // The PC keyboard's layout (its symbols are typed as printed), or "mac" to send keys
         // as they are, for a Mac input source that matches the PC keyboard.
         let mut pc_keyboard = Some(&layout::NORWEGIAN);
@@ -310,6 +325,7 @@ mod host {
             match a.as_str() {
                 "--bind" => bind = args.next().and_then(|v| v.parse().ok()),
                 "--video-cursor" => video_cursor = true,
+                "--keep-awdl" => keep_awdl = true,
                 "--pc-keyboard" => match args.next().as_deref() {
                     Some("mac") => pc_keyboard = None,
                     Some(name) if layout::by_name(name).is_some() => pc_keyboard = layout::by_name(name),
@@ -319,7 +335,7 @@ mod host {
                     }
                 },
                 _ => {
-                    eprintln!("usage: macbridge-host [--bind IP:PORT] [--video-cursor] [--pc-keyboard norwegian|mac]");
+                    eprintln!("usage: macbridge-host [--bind IP:PORT] [--video-cursor] [--pc-keyboard norwegian|mac] [--keep-awdl]");
                     std::process::exit(2);
                 }
             }
@@ -372,6 +388,7 @@ mod host {
             cursor_shapes: cursor_shapes.clone(),
             mute: Mutex::new(None),
             screen: Mutex::new(screen),
+            awdl: (!keep_awdl).then(Awdl::start),
         });
         session.spawn(host);
 

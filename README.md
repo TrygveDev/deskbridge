@@ -23,6 +23,13 @@ You need a Mac (Apple silicon, macOS 13 or later) and a Windows 10/11 PC with a 
    - **Screen Recording** (picture and sound): System Settings › Privacy & Security › Screen & System Audio Recording.
    - **Accessibility** (keyboard and mouse from the PC): System Settings › Privacy & Security › Accessibility.
 4. Keyboard: the host types what's printed on a Norwegian PC keyboard (Windows' layout, AltGr symbols included), whatever the Mac's input source; leave the Mac on Norwegian so letters like å ø æ match. Shortcuts with ⌘, ⌃ or ⌥ go by key position. For another PC layout, set the Mac's input source to match it and run the host with `--pc-keyboard mac` (keys are then sent by position only).
+5. Wi-Fi: while the PC is connected, the host switches off AWDL, the Wi-Fi link behind AirDrop, Handoff, Universal Control and Sidecar, and switches it back on when the PC leaves or the host exits. With AWDL on, the Mac's Wi-Fi leaves the network's channel about twice a second, and the PC loses frames and stutters. Switching it needs root, so allow exactly that once:
+
+   ```sh
+   echo "$USER ALL=(root) NOPASSWD: /sbin/ifconfig awdl0 down, /sbin/ifconfig awdl0 up" | sudo tee /etc/sudoers.d/macbridge-awdl && sudo chmod 440 /etc/sudoers.d/macbridge-awdl
+   ```
+
+   `--keep-awdl` leaves AWDL alone. To undo the rule: `sudo rm /etc/sudoers.d/macbridge-awdl`.
 
 It listens on the Mac's Tailscale address (port 47900), so only your own devices can reach it. It only captures while the PC is connected.
 
@@ -97,6 +104,8 @@ Measured on an RTX 5080 PC (test sender over loopback, 2560×1440 @ 120):
 - With 2% simulated packet loss, 958 of 960 damaged frames were repaired from parity.
 
 ## If something's off on the Mac
+
+- **Stutters and "Lost" rising on Wi-Fi, even at a low bitrate:** AWDL is probably on. Check that the host printed "AWDL off while streaming"; if it says it couldn't, add the sudo rule above.
 
 - **Keys or clicks do nothing:** Accessibility isn't allowed for the app running the host (your terminal). Allow it and restart the host.
 - **Only the Mac's own size is offered:** the host prints why. macOS may have refused the virtual display.
