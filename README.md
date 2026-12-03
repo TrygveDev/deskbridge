@@ -50,6 +50,7 @@ While the picture streams, the mouse and keyboard belong to the Mac:
 - **Keyboard:** goes to the Mac whenever the macbridge window is active, including ⊞, Alt+Tab and Ctrl+Esc. Volume and media keys stay with Windows, since the sound plays here.
 - **Modifiers:** by default they sit where a Mac keyboard has them: Alt (next to the space bar) is ⌘, ⊞ is ⌥, Ctrl is ⌃. Alt+Tab is ⌘+Tab. You can switch to ⊞ = ⌘ under the gear.
 - **Leaving:** click another window, or minimize. The Mac lets go of every key and button when macbridge loses focus.
+- **Copy and paste:** text copied on either side can be pasted on the other while connected (⌘C on the Mac, Ctrl+C on the PC). Only text, up to 4 MB, and only what's copied after connecting. Passwords that a password manager marks as secret stay on the Mac.
 
 **The controls** come up when you rest the pointer on the window's bottom edge, or press Ctrl+Alt+Shift+M:
 
