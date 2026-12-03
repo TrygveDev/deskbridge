@@ -714,20 +714,55 @@ mod app {
         host: Option<String>,
         fullscreen: bool,
         stats: bool,
+        stats_log: bool,
     }
 
     fn parse_args() -> Args {
-        let mut a = Args { host: None, fullscreen: false, stats: false };
+        let mut a = Args { host: None, fullscreen: false, stats: false, stats_log: false };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
             match arg.as_str() {
                 "--host" => a.host = it.next(),
                 "--fullscreen" => a.fullscreen = true,
                 "--stats" => a.stats = true,
+                // A line of numbers a second on stderr, for measuring.
+                "--stats-log" => a.stats_log = true,
                 other => eprintln!("ignoring unknown argument {other}"),
             }
         }
         a
+    }
+
+    /// Once a second on stderr: frames in and shown, latency (capture on the Mac to shown here:
+    /// average and worst; and to the whole frame here), decode time, round trip, bitrate, and
+    /// what was lost, repaired, dropped and asked for again.
+    fn spawn_stats_log(shared: Arc<Shared>) {
+        std::thread::spawn(move || {
+            let c = &shared.counters;
+            let l = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
+            let take = || {
+                [
+                    &c.frames_in, &c.presented, &c.latency_us, &c.latency_n, &c.arrive_us, &c.arrive_n,
+                    &c.decode_us, &c.bytes, &c.lost, &c.recovered, &c.dropped, &c.keyframe_requests,
+                ]
+                .map(l)
+            };
+            let mut last = take();
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let now = take();
+                let d: Vec<u64> = now.iter().zip(last).map(|(a, b)| a.saturating_sub(b)).collect();
+                last = now;
+                let max = c.latency_max_us.swap(0, Ordering::Relaxed);
+                let avg = |sum: u64, n: u64| if n > 0 { sum as f64 / n as f64 / 1000.0 } else { f64::NAN };
+                let rtt = shared.status.lock().unwrap().rtt_ms.unwrap_or(f32::NAN);
+                eprintln!(
+                    "stats: in {} shown {} | latency {:.1} max {:.1} | arrive {:.1} | decode {:.2} | rtt {:.1} | {:.1} Mbps | lost {} repaired {} dropped {} keyreq {}",
+                    d[0], d[1], avg(d[2], d[3]), max as f64 / 1000.0, avg(d[4], d[5]), avg(d[6], d[0]), rtt,
+                    d[7] as f64 * 8.0 / 1e6, d[8], d[9], d[10], d[11]
+                );
+            }
+        });
     }
 
     pub fn main() {
@@ -762,6 +797,9 @@ mod app {
             audio_on: AtomicBool::new(settings.audio),
         });
         audio::spawn(shared.clone());
+        if args.stats_log {
+            spawn_stats_log(shared.clone());
+        }
         input::set_mac_layout(settings.mac_keys);
         let jobs = present::spawn(shared.clone());
         let commands = net::spawn(

@@ -10,12 +10,23 @@ use crate::audio::AudioPacketizer;
 use crate::video::Packetizer;
 use crate::wire::{Arrangement, CURSOR_CHUNK, Codec, Control, InputEvent, MAX_DATAGRAM, Mode, PROTOCOL_VERSION};
 
-/// Video leaves no faster than this (bits per second), unless `MACBRIDGE_PACE_MBPS` says
-/// otherwise. A frame sent in one burst overflows a queue on the way (the Mac's network
-/// stack, Tailscale's tunnel, the Wi-Fi): over Wi-Fi a keyframe's first 30–60 datagrams
-/// arrived and a third of the rest didn't, more than parity repairs, so no keyframe ever
-/// made it. Paced, a 130 KB keyframe takes about 5 ms.
-const PACE_BPS: u64 = 200_000_000;
+/// Video is paced: a frame sent in one burst overflows a queue on the way (the Mac's
+/// network stack, Tailscale's tunnel, the Wi-Fi). Over Wi-Fi a keyframe's first 25–60
+/// datagrams arrived and a third or more of the rest didn't, at 200 Mbps as unpaced: that
+/// path took only about 60–85 Mbps in bursts. So the pace adapts: it starts here, drops by
+/// `PACE_CUT` each time the client asks for a keyframe again (something was lost), and climbs
+/// by `PACE_RAISE` each second nothing is, between `PACE_MIN_BPS` and `PACE_MAX_BPS`. It
+/// remembers the pace that lost frames: it climbs back only to `PACE_BELOW` of that, then
+/// creeps by `PACE_PROBE` a second (each overshoot costs a keyframe, a visible hitch), and
+/// forgets it after `PACE_FORGET` without loss. `MACBRIDGE_PACE_MBPS` fixes it instead.
+const PACE_START_BPS: f64 = 120e6;
+const PACE_MIN_BPS: f64 = 20e6;
+const PACE_MAX_BPS: f64 = 400e6;
+const PACE_CUT: f64 = 0.7;
+const PACE_RAISE: f64 = 1.1;
+const PACE_BELOW: f64 = 0.85;
+const PACE_PROBE: f64 = 1.01;
+const PACE_FORGET: Duration = Duration::from_secs(30);
 /// Datagrams that may go back to back before pacing starts (small frames go at once).
 const PACE_BURST: usize = 8;
 /// How long one datagram may wait for room in a full send queue before it's given up.
@@ -89,36 +100,124 @@ struct Inner {
     state: Mutex<State>,
     /// Paces video; held while a frame goes out (one frame at a time).
     pacer: Mutex<Pacer>,
+    /// The pace; locked only for a moment (the control thread changes it).
+    pace: Mutex<Pace>,
+    bottleneck: Mutex<Option<Bottleneck>>,
 }
 
-/// A token bucket: `PACE_BURST` datagrams' worth of credit, refilled at the pacing rate.
+/// A token bucket: `PACE_BURST` datagrams' worth of credit, refilled at the pace.
 struct Pacer {
-    bytes_per_sec: f64,
     credit: f64,
     at: Instant,
 }
 
 impl Pacer {
     fn new() -> Pacer {
-        let mbps = std::env::var("MACBRIDGE_PACE_MBPS").ok().and_then(|v| v.parse::<u64>().ok()).filter(|&m| m > 0);
-        let bps = mbps.map_or(PACE_BPS, |m| m * 1_000_000);
-        Pacer { bytes_per_sec: bps as f64 / 8.0, credit: (PACE_BURST * MAX_DATAGRAM) as f64, at: Instant::now() }
+        Pacer { credit: (PACE_BURST * MAX_DATAGRAM) as f64, at: Instant::now() }
     }
 
-    /// Waits until `bytes` may go.
-    fn take(&mut self, bytes: usize) {
+    /// Waits until `bytes` may go at `bps`.
+    fn take(&mut self, bytes: usize, bps: f64) {
+        let rate = bps / 8.0;
         let cap = (PACE_BURST * MAX_DATAGRAM) as f64;
         let now = Instant::now();
-        self.credit = (self.credit + now.duration_since(self.at).as_secs_f64() * self.bytes_per_sec).min(cap);
+        self.credit = (self.credit + now.duration_since(self.at).as_secs_f64() * rate).min(cap);
         self.at = now;
         let short = bytes as f64 - self.credit;
         if short > 0.0 {
-            let until = now + Duration::from_secs_f64(short / self.bytes_per_sec);
-            wait_until(until);
-            self.credit += Instant::now().duration_since(now).as_secs_f64() * self.bytes_per_sec;
-            self.at = Instant::now();
+            wait_until(now + Duration::from_secs_f64(short / rate));
+            let after = Instant::now();
+            self.credit += after.duration_since(now).as_secs_f64() * rate;
+            self.at = after;
         }
         self.credit -= bytes as f64;
+    }
+}
+
+/// The pace, and how it adapts (see `PACE_START_BPS`).
+struct Pace {
+    bps: f64,
+    /// Set by `MACBRIDGE_PACE_MBPS`: then it doesn't adapt.
+    fixed: bool,
+    stream_at: Instant,
+    last_cut: Option<Instant>,
+    last_raise: Instant,
+    /// The pace at the last loss.
+    ceiling: Option<f64>,
+}
+
+impl Pace {
+    fn new() -> Pace {
+        let fixed = std::env::var("MACBRIDGE_PACE_MBPS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|&m| m > 0.0);
+        let now = Instant::now();
+        Pace {
+            bps: fixed.map_or(PACE_START_BPS, |m| m * 1e6),
+            fixed: fixed.is_some(),
+            stream_at: now,
+            last_cut: None,
+            last_raise: now,
+            ceiling: None,
+        }
+    }
+
+    /// A new stream: its first keyframe request is just the start, not a loss.
+    fn stream_started(&mut self, now: Instant) {
+        self.stream_at = now;
+    }
+
+    /// The client asked for a keyframe: something was lost. Slower, at most every 200 ms
+    /// (the client asks again every 250 ms while it waits, and each of those is news).
+    fn lost(&mut self, now: Instant) {
+        if self.fixed
+            || now.saturating_duration_since(self.stream_at) < Duration::from_millis(300)
+            || self.last_cut.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(200))
+        {
+            return;
+        }
+        self.ceiling = Some(self.bps);
+        self.bps = (self.bps * PACE_CUT).max(PACE_MIN_BPS);
+        self.last_cut = Some(now);
+        eprintln!("frames lost: pacing video at {:.0} Mbps", self.bps / 1e6);
+    }
+
+    /// The pace now: a little faster for each second without loss.
+    fn now(&mut self, now: Instant) -> f64 {
+        let calm = self.last_cut.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
+        if !self.fixed && calm && now.saturating_duration_since(self.last_raise) >= Duration::from_secs(1) {
+            if self.last_cut.is_some_and(|t| now.saturating_duration_since(t) >= PACE_FORGET) {
+                self.ceiling = None;
+            }
+            self.bps = match self.ceiling {
+                Some(c) if self.bps < c * PACE_BELOW => (self.bps * PACE_RAISE).min(c * PACE_BELOW),
+                Some(_) => self.bps * PACE_PROBE,
+                None => self.bps * PACE_RAISE,
+            }
+            .min(PACE_MAX_BPS);
+            self.last_raise = now;
+        }
+        self.bps
+    }
+}
+
+/// Testing: a narrow link with a small queue on the way, as Wi-Fi can be. A datagram that
+/// doesn't fit in the queue is dropped.
+struct Bottleneck {
+    bytes_per_sec: f64,
+    queue: f64,
+    held: f64,
+    at: Instant,
+}
+
+impl Bottleneck {
+    fn passes(&mut self, bytes: usize) -> bool {
+        let now = Instant::now();
+        self.held = (self.held - now.duration_since(self.at).as_secs_f64() * self.bytes_per_sec).max(0.0);
+        self.at = now;
+        if self.held + bytes as f64 > self.queue {
+            return false;
+        }
+        self.held += bytes as f64;
+        true
     }
 }
 
@@ -153,15 +252,56 @@ fn send_patiently(socket: &UdpSocket, d: &[u8], to: SocketAddr) {
 #[cfg(test)]
 #[test]
 fn pacing_spreads_a_burst() {
-    let mut p = Pacer { bytes_per_sec: 200e6 / 8.0, credit: (PACE_BURST * MAX_DATAGRAM) as f64, at: Instant::now() };
+    let mut p = Pacer::new();
     let start = Instant::now();
     for _ in 0..100 {
-        p.take(MAX_DATAGRAM);
+        p.take(MAX_DATAGRAM, 200e6);
     }
     // 92 datagrams past the burst, at 200 Mbps: 4.4 ms.
     let took = start.elapsed();
     assert!(took >= Duration::from_micros(4000), "{took:?}");
     assert!(took < Duration::from_millis(40), "{took:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn pace_slows_on_loss_and_recovers() {
+    let mut p = Pace {
+        bps: 100e6,
+        fixed: false,
+        stream_at: Instant::now(),
+        last_cut: None,
+        last_raise: Instant::now(),
+        ceiling: None,
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+    let t0 = Instant::now() + Duration::from_secs(1);
+    p.lost(t0);
+    assert!(near(p.bps, 70e6));
+    p.lost(t0 + Duration::from_millis(100)); // too soon after the last
+    assert!(near(p.bps, 70e6));
+    p.lost(t0 + Duration::from_millis(250)); // lost at 70: that's the ceiling now
+    assert!(near(p.bps, 49e6));
+    // Calm seconds: back up quickly to 85% of the ceiling (59.5), then only 1% a second.
+    let mut t = t0 + Duration::from_millis(1300);
+    assert!(near(p.now(t), 53.9e6));
+    assert!(near(p.now(t + Duration::from_millis(500)), 53.9e6)); // not twice in a second
+    t += Duration::from_secs(1);
+    assert!(near(p.now(t), 53.9e6 * 1.1));
+    t += Duration::from_secs(1);
+    assert!(near(p.now(t), 59.5e6));
+    t += Duration::from_secs(1);
+    assert!(near(p.now(t), 59.5e6 * 1.01));
+    // After 30 s without loss the ceiling is forgotten, and it climbs to the cap.
+    for _ in 0..100 {
+        t += Duration::from_secs(1);
+        p.now(t);
+    }
+    assert!(near(p.bps, PACE_MAX_BPS));
+    // The keyframe request that starts a stream isn't a loss.
+    p.stream_started(t);
+    p.lost(t + Duration::from_millis(10));
+    assert!(near(p.bps, PACE_MAX_BPS));
 }
 
 fn full(e: &io::Error) -> bool {
@@ -196,12 +336,31 @@ impl HostSession {
             audio: (false, false),
             audio_packets: AudioPacketizer::new(),
         };
-        Ok(HostSession { inner: Arc::new(Inner { socket, clock, state: Mutex::new(state), pacer: Mutex::new(Pacer::new()) }) })
+        let inner = Inner {
+            socket,
+            clock,
+            state: Mutex::new(state),
+            pacer: Mutex::new(Pacer::new()),
+            pace: Mutex::new(Pace::new()),
+            bottleneck: Mutex::new(None),
+        };
+        Ok(HostSession { inner: Arc::new(inner) })
     }
 
     /// Testing: drop `percent` % of video datagrams at random, to see FEC and recovery work.
     pub fn simulate_loss(&self, percent: f32) {
         self.inner.state.lock().unwrap().drop_per_mille = (percent * 10.0).clamp(0.0, 1000.0) as u32;
+    }
+
+    /// Testing: send video through a `mbps` link with a `queue_kb` queue, dropping what
+    /// overflows it, as a weak Wi-Fi uplink does.
+    pub fn simulate_bottleneck(&self, mbps: f64, queue_kb: f64) {
+        *self.inner.bottleneck.lock().unwrap() = Some(Bottleneck {
+            bytes_per_sec: mbps * 1e6 / 8.0,
+            queue: queue_kb * 1024.0,
+            held: 0.0,
+            at: Instant::now(),
+        });
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -247,9 +406,13 @@ impl HostSession {
         };
         // Out of the lock: pacing takes a few ms for a keyframe, and the control thread
         // shouldn't wait on it.
+        let bps = self.inner.pace.lock().unwrap().now(Instant::now());
+        let mut bottleneck = self.inner.bottleneck.lock().unwrap();
         for d in &datagrams {
-            pacer.take(d.len());
-            send_patiently(&self.inner.socket, d, to);
+            pacer.take(d.len(), bps);
+            if bottleneck.as_mut().is_none_or(|b| b.passes(d.len())) {
+                send_patiently(&self.inner.socket, d, to);
+            }
         }
         true
     }
@@ -382,7 +545,10 @@ impl HostSession {
                 }
                 self.start(req, from, handler);
             }
-            _ if current != Some(from) => {} // not our client
+            // Not our client. If there's none (this host restarted, say), tell it, so it says
+            // hello again: our pongs would otherwise keep it thinking the stream is alive.
+            Control::Heartbeat if current.is_none() => self.send_to(&Control::Bye("The Mac restarted".into()), from),
+            _ if current != Some(from) => {}
             Control::SetMode(mode) => {
                 let req = {
                     let s = self.inner.state.lock().unwrap();
@@ -407,7 +573,10 @@ impl HostSession {
                 }
                 handler.set_bitrate(kbps);
             }
-            Control::KeyframeRequest => handler.keyframe(),
+            Control::KeyframeRequest => {
+                self.inner.pace.lock().unwrap().lost(Instant::now());
+                handler.keyframe();
+            }
             Control::Bye(_) => self.client_gone(handler),
             Control::Input { epoch, first_seq, events } => {
                 let mut due = Vec::new();
@@ -479,6 +648,7 @@ impl HostSession {
             Ok(info) => {
                 let mut s = self.inner.state.lock().unwrap();
                 s.generation = s.generation.wrapping_add(1);
+                self.inner.pace.lock().unwrap().stream_started(Instant::now());
                 s.packetizer = Packetizer::new(info.codec, s.generation, s.fec_percent);
                 let start = Control::StreamStart {
                     generation: s.generation,

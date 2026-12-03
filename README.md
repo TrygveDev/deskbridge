@@ -65,11 +65,11 @@ Settings are saved in `%APPDATA%\macbridge\settings.json`.
 `test-sender` stands in for the Mac. It streams an ffmpeg (NVENC) test pattern, or the desktop, using the same protocol. It also sends a pointer image and a short beep every second, and prints the keyboard and mouse input it receives:
 
 ```sh
-cargo run -p test-sender -- --bind 127.0.0.1:47900 [--loss 2] [--source desktop]
-cargo run -p client-win -- --host 127.0.0.1 --stats
+cargo run -p test-sender -- --bind 127.0.0.1:47900 [--loss 2] [--bottleneck 80:48] [--source desktop]
+cargo run -p client-win -- --host 127.0.0.1 --stats [--stats-log]
 ```
 
-`--loss 2` drops 2% of video packets at random, to watch the error correction work.
+`--loss 2` drops 2% of video packets at random, to watch the error correction work. `--bottleneck 80:48` sends video through a simulated 80 Mbps link with a 48 KB queue, like a weak Wi-Fi uplink, to watch the pacing adapt. `--stats-log` prints a line of numbers a second (frames, latency average and worst, decode, round trip, bitrate, lost, repaired, keyframe requests).
 
 ## How it works
 
@@ -103,6 +103,7 @@ Measured on an RTX 5080 PC (test sender over loopback, 2560×1440 @ 120):
 - **Only the desktop shows, no windows:** the screens are side by side (Extend), so the windows are on the Mac's own screen. Pick **Mirror** in the resolution menu, or drag the windows across. If Mirror doesn't take, the host prints why.
 - **The pointer lags like the picture:** this macOS doesn't share the pointer's shape, so the Mac draws it into the video. `--video-cursor` forces this mode.
 - **No sound on the PC with "Mute the Mac's speakers" on:** turn that switch off (and please open an issue). Capture should take the sound before the mute, but that's unverified on macOS 27.
+- **Black picture, or it freezes after fast motion, with "Lost" rising in the stats:** the Mac sends video faster than its Wi-Fi uplink or Tailscale takes it. The host slows down by itself when frames are lost (it prints `frames lost: pacing video at … Mbps`) and speeds up again slowly. To pin the pace instead, start the host with `MACBRIDGE_PACE_MBPS=60`, for example.
 - **Wrong characters:** the host assumes a Norwegian PC keyboard. With another one, set the Mac's input source to the PC keyboard's layout and run the host with `--pc-keyboard mac`. On an ANSI (US) keyboard, the key left of 1 may come out swapped with the § key.
 
 ## License

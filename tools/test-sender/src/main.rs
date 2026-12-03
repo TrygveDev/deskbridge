@@ -1,7 +1,7 @@
 //! A stand-in for the Mac: speaks the host protocol and streams what ffmpeg encodes with NVENC
 //! (a moving test pattern by default), so the Windows client can be tested on this PC alone.
 //!
-//!     test-sender [--bind 0.0.0.0:47900] [--source testsrc|desktop] [--loss PERCENT]
+//!     test-sender [--bind 0.0.0.0:47900] [--source testsrc|desktop] [--loss PERCENT] [--bottleneck MBPS:QUEUE_KB]
 //!
 //! Then run the client against 127.0.0.1 (or this PC's Tailscale name from another machine).
 //! ffmpeg can't be asked for a keyframe, so it makes one every half second instead.
@@ -194,6 +194,7 @@ fn main() {
     let mut bind: SocketAddr = ([0, 0, 0, 0], DEFAULT_PORT).into();
     let mut source = Source::TestPattern;
     let mut loss = 0.0f32;
+    let mut bottleneck: Option<(f64, f64)> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -205,14 +206,24 @@ fn main() {
                 }
             }
             "--loss" => loss = args.next().and_then(|v| v.parse().ok()).expect("--loss PERCENT"),
+            // A narrow link with a small queue, as the Mac's Wi-Fi uplink can be: 80:48.
+            "--bottleneck" => {
+                let v = args.next().unwrap_or_default();
+                let (m, q) = v.split_once(':').expect("--bottleneck MBPS:QUEUE_KB");
+                bottleneck = Some((m.parse().expect("MBPS"), q.parse().expect("QUEUE_KB")));
+            }
             _ => {
-                eprintln!("usage: test-sender [--bind IP:PORT] [--source testsrc|desktop] [--loss PERCENT]");
+                eprintln!("usage: test-sender [--bind IP:PORT] [--source testsrc|desktop] [--loss PERCENT] [--bottleneck MBPS:QUEUE_KB]");
                 std::process::exit(2);
             }
         }
     }
     let session = HostSession::bind(bind, clock).expect("bind");
     session.simulate_loss(loss);
+    if let Some((mbps, kb)) = bottleneck {
+        session.simulate_bottleneck(mbps, kb);
+        eprintln!("video through a {mbps} Mbps link with a {kb} KB queue");
+    }
     eprintln!("test sender listening on {} (dropping {loss}% of video datagrams)", session.local_addr().unwrap());
     let sender = Arc::new(Sender {
         session: session.clone(),

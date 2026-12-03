@@ -209,6 +209,8 @@ pub struct Client {
     sync: ClockSync,
     reasm: Reassembler,
     started: bool,
+    /// The stream's generation, from its StreamStart.
+    generation: Option<u8>,
     waiting_key: bool,
     last_rx: Instant,
     last_hello: Option<Instant>,
@@ -242,6 +244,7 @@ impl Client {
             sync: ClockSync::default(),
             reasm: Reassembler::new(),
             started: false,
+            generation: None,
             waiting_key: true,
             last_rx: Instant::now(),
             last_hello: None,
@@ -418,8 +421,14 @@ impl Client {
     fn control(&mut self, msg: Control, emit: &mut impl FnMut(ClientEvent)) {
         match msg {
             Control::Pong { client_us, host_us } => self.sync.update(client_us, host_us, self.clock.now_us()),
-            Control::StreamStart { generation: _, codec, mode, bitrate_kbps } => {
+            Control::StreamStart { generation, codec, mode, bitrate_kbps } => {
                 // A new stream (or our hello answered again): its first frame is a keyframe.
+                // After a gap, or from a restarted host, the generation can be the one we had,
+                // with frame ids from 0 again: start the reassembly over, or they all look late.
+                if !self.started || self.generation != Some(generation) {
+                    self.reasm.reset();
+                }
+                self.generation = Some(generation);
                 if !self.started {
                     self.send(&Control::Audio { enabled: self.cfg.audio, mute_mac: self.cfg.mute_mac });
                 }

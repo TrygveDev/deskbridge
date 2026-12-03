@@ -164,7 +164,12 @@ fn session(shared: &Shared, client: &mut Client, target: &mut Target, jobs: &Sen
                     s.modes = modes;
                 }),
                 ClientEvent::Frame(f) => {
-                    shared.counters.frames_in.fetch_add(1, Ordering::Relaxed);
+                    let c = &shared.counters;
+                    c.frames_in.fetch_add(1, Ordering::Relaxed);
+                    if let Some(l) = shared.latency_us(f.capture_us).filter(|l| *l < 5_000_000) {
+                        c.arrive_us.fetch_add(l, Ordering::Relaxed);
+                        c.arrive_n.fetch_add(1, Ordering::Relaxed);
+                    }
                     let _ = jobs.send(Job::Frame(f));
                 }
                 ClientEvent::Cursor(img) => crate::winutil::set_mac_cursor(img),
@@ -220,6 +225,9 @@ fn session(shared: &Shared, client: &mut Client, target: &mut Target, jobs: &Sen
             c.lost.fetch_add(now.reassembly.lost.saturating_sub(seen.reassembly.lost), Ordering::Relaxed);
             c.recovered
                 .fetch_add(now.reassembly.recovered.saturating_sub(seen.reassembly.recovered), Ordering::Relaxed);
+            c.keyframe_requests
+                .fetch_add(now.keyframe_requests.saturating_sub(seen.keyframe_requests), Ordering::Relaxed);
+            c.dropped.fetch_add(now.dropped.saturating_sub(seen.dropped), Ordering::Relaxed);
             seen = now;
             if let Some(o) = client.clock_offset_us() {
                 shared.offset_us.store(o, Ordering::Relaxed);

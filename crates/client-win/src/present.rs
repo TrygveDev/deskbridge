@@ -455,6 +455,7 @@ fn run(shared: &Shared, rx: Receiver<Job>) -> Result<()> {
             c.presented.fetch_add(1, Ordering::Relaxed);
             if let Some(l) = shared.latency_us(capture_us).filter(|l| *l < 5_000_000) {
                 c.latency_us.fetch_add(l, Ordering::Relaxed);
+                c.latency_max_us.fetch_max(l, Ordering::Relaxed);
                 c.latency_n.fetch_add(1, Ordering::Relaxed);
             }
             p.last = Some(pic);

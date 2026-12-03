@@ -54,6 +54,14 @@ pub struct Counters {
     /// Capture on the Mac to present here, summed in µs, and how many.
     pub latency_us: AtomicU64,
     pub latency_n: AtomicU64,
+    /// The worst of those since the stats log last looked (µs).
+    pub latency_max_us: AtomicU64,
+    /// Capture on the Mac to the whole frame here (before decoding), summed in µs, and how many.
+    pub arrive_us: AtomicU64,
+    pub arrive_n: AtomicU64,
+    /// Keyframes asked for, and frames thrown away waiting for one.
+    pub keyframe_requests: AtomicU64,
+    pub dropped: AtomicU64,
     /// Time inside the decoder, summed in µs.
     pub decode_us: AtomicU64,
     /// Sound queued between network and headset (µs), and times it ran dry.
