@@ -96,6 +96,8 @@ struct Home {
     opened_login: bool,
     toast: Option<Toast>,
     toasts: u64,
+    /// Opens when you sign in to this computer.
+    autostart: bool,
 }
 
 impl Home {
@@ -295,6 +297,14 @@ impl Home {
         cx.notify();
     }
 
+    fn set_autostart(&mut self, on: bool, cx: &mut Context<Self>) {
+        match crate::autostart::set(on) {
+            Ok(()) => self.autostart = on,
+            Err(e) => self.toast(format!("Couldn't change that: {e}"), cx),
+        }
+        cx.notify();
+    }
+
     fn untrust(&mut self, node_id: String, cx: &mut Context<Self>) {
         self.settings.trusted.retain(|t| t.node_id != node_id);
         self.save(|s, v| s.trusted = v.trusted.clone());
@@ -404,7 +414,7 @@ fn watch_tailscale(watch: Arc<Watch>) {
 }
 
 /// Runs the app: the home window (or the welcome steps), sharing, and the menus.
-pub fn run() {
+pub fn run(minimized: bool) {
     let settings = Settings::load();
     let (waker, mut woken) = futures::channel::mpsc::unbounded::<()>();
     let watch = Arc::new(Watch { ts: Mutex::new(tailscale::state()), waker });
@@ -506,10 +516,14 @@ pub fn run() {
                         opened_login: false,
                         toast: None,
                         toasts: 0,
+                        autostart: crate::autostart::enabled(),
                     }
                 })
             })
             .expect("open window");
+        if minimized {
+            let _ = window.update(cx, |_, window, _| window.minimize_window());
+        }
         cx.on_action(move |_: &About, cx| {
             let _ = window.update(cx, |home: &mut Home, _, cx| home.go(Page::About, cx));
         });

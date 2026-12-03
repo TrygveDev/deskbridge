@@ -366,6 +366,12 @@ impl Home {
                         ))
                         .child(div().h(px(1.)).bg(rgb(ui::LINE)))
                         .child(ui::setting_row(
+                            "Open Deskbridge when I sign in",
+                            Some("So this computer can be reached whenever it's on.".into()),
+                            ui::toggle("autostart", self.autostart).on_click(cx.listener(|this, _, _, cx| this.set_autostart(!this.autostart, cx))),
+                        ))
+                        .child(div().h(px(1.)).bg(rgb(ui::LINE)))
+                        .child(ui::setting_row(
                             "Let my own devices in without asking",
                             Some("Devices signed in to your Tailscale account. Others are always asked.".into()),
                             ui::toggle("trust-own", self.settings.trust_own_devices)

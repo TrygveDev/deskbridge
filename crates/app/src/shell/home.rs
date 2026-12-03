@@ -73,6 +73,11 @@ impl Home {
                     ui::toggle("share", self.settings.sharing).on_click(cx.listener(|this, _, _, cx| this.set_sharing(!this.settings.sharing, cx))),
                 ))
                 .child(ui::setting_row(
+                    "Open when I sign in",
+                    Some("So this computer is ready whenever you need it.".into()),
+                    ui::toggle("autostart", self.autostart).on_click(cx.listener(|this, _, _, cx| this.set_autostart(!this.autostart, cx))),
+                ))
+                .child(ui::setting_row(
                     "Let my own devices in",
                     Some("Without asking, when signed in to your Tailscale account.".into()),
                     ui::toggle("trust-own", self.settings.trust_own_devices)
