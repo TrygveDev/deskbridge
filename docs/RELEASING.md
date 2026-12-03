@@ -143,7 +143,10 @@ shows "Windows protected your PC" the first times they're downloaded and run. Cl
 **More info → Run anyway**. (The warning fades as a file builds up reputation; an
 [Authenticode certificate](https://learn.microsoft.com/windows/win32/seccrypto/cryptography-tools)
 or [Azure Trusted Signing](https://learn.microsoft.com/azure/trusted-signing/) removes it.)
-The installer asks for administrator rights, since it installs to Program Files for everyone.
+The installer installs just for the current user by default (into
+`%LOCALAPPDATA%\Programs\Deskbridge`), with no administrator prompt, so updates don't ask
+either. Its first screen also offers "For everyone", which installs to Program Files and asks for
+administrator rights (silently: `/ALLUSERS`).
 
 ### macOS (without the secrets above)
 
@@ -176,13 +179,31 @@ From the `.tar.gz`: extract it and run `./deskbridge`. It needs Vulkan, Wayland 
 | Path | |
 | --- | --- |
 | `crates/app/build.rs` | Embeds the icon and version info in `deskbridge.exe` |
-| `packaging/windows/deskbridge.iss` | Inno Setup script |
+| `packaging/windows/deskbridge.iss` | Inno Setup script (needs Inno Setup 6.6 or later) |
+| `packaging/windows/wizard/` | The wizard's images, one per DPI scale |
 | `packaging/macos/build-dmg.sh` | Universal `.app`, signing, notarization, `.dmg` |
+| `packaging/macos/dmg-settings.py`, `dmg/` | The `.dmg` window's layout ([dmgbuild](https://github.com/dmgbuild/dmgbuild)) and background |
 | `packaging/macos/Info.plist`, `Deskbridge.entitlements` | The bundle's metadata and hardened-runtime entitlements |
 | `packaging/linux/build-deb.sh` | `.deb` and `.tar.gz` |
 | `packaging/linux/deskbridge.desktop` | The Linux menu entry |
-| `packaging/icon/make_icon.py` | Draws the icon in every format above |
+| `packaging/linux/io.github.trygvedev.deskbridge.metainfo.xml` | AppStream metadata for software centres |
+| `packaging/icon/make_icon.py` | Draws the icon in every format above, the wizard images and the `.dmg` background |
+| `.github/scripts/` | The release workflow's installer and update tests, and its screenshots |
 
 The Windows installer's `AppId` (in `deskbridge.iss`) must never change: upgrades find the
 installed copy by it. Settings live outside the install folder (`%APPDATA%\Deskbridge`,
 `~/Library/Application Support/Deskbridge`, `~/.config/deskbridge`) and survive uninstalling.
+
+### What the in-app updater relies on
+
+`crates/app/src/update.rs` reads the GitHub releases list and picks files by name, so keep these
+the same:
+
+- The asset names in the table at the top, and `SHA256SUMS.txt` in `sha256sum` format
+  (`<hex>  <file name>` per line).
+- Windows: the updater runs `Deskbridge-X-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES
+  /NORESTART /UPDATE` and quits. With `/UPDATE` the setup keeps the previous install's folder,
+  mode and options, leaves the "open when I sign in" Run value alone (the app's own switch owns
+  it after the first install), and starts `deskbridge.exe --updated` when it's done. The release
+  workflow tests this end to end against a fake release list (`.github/scripts/`).
+- The installed copy counts as updatable because `unins000.exe` sits beside it.
