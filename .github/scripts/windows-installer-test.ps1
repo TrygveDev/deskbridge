@@ -66,9 +66,11 @@ function Wait-Gone([string] $Path) {
 
 # ---- 1. Per-user install ------------------------------------------------------------------
 Step 'Silent install (default: just for this user), with both options ticked'
+# /TASKS lists exactly what's ticked, so "Install Tailscale" isn't: the runner never installs it.
 Invoke-Setup $Setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=desktopicon,startup') 'install.log'
 Get-ChildItem $App | Format-Table Name, Length | Out-String | Write-Host
 Select-String -Path "$Logs\install.log" -Pattern 'install mode|Privileges|Dest filename: .*deskbridge.exe' | ForEach-Object { $_.Line } | Write-Host
+Check (-not (Select-String -Path "$Logs\install.log" -Pattern 'tailscale-setup' -Quiet)) 'Tailscale not downloaded (task not ticked)'
 Check (Test-Path $Exe) "installed in $App"
 Check (Test-Path "$App\unins000.exe") 'uninstaller beside the app (what the updater looks for)'
 Check (-not (Test-Path "$env:ProgramFiles\Deskbridge")) 'nothing in Program Files'
@@ -144,6 +146,7 @@ Stop-Process -Id $Server.Id -Force -ErrorAction SilentlyContinue
 Step '/UPDATE after "Open when I sign in" was turned off in the app'
 Remove-ItemProperty $RunKey -Name Deskbridge
 Invoke-Setup $Setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/UPDATE') 'update-direct.log'
+Check (-not (Select-String -Path "$Logs\update-direct.log" -Pattern 'tailscale-setup' -Quiet)) 'the update left Tailscale alone'
 $updated = Wait-Updated 60
 Check ($updated) 'deskbridge.exe --updated started again'
 Check ($null -eq (RunValue)) 'Run value still off'
@@ -162,7 +165,7 @@ Check (-not (Test-Path $DesktopLink)) 'desktop shortcut removed'
 # ---- 5. All users ---------------------------------------------------------------------------
 Step 'Silent install with /ALLUSERS'
 $Machine = "$env:ProgramFiles\Deskbridge"
-Invoke-Setup $Setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS') 'install-allusers.log'
+Invoke-Setup $Setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS', '/MERGETASKS=!installtailscale') 'install-allusers.log'
 Check (Test-Path "$Machine\deskbridge.exe") "installed in $Machine"
 Check (Test-Path $MachineUninstall) 'uninstall entry under HKLM'
 Check (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Deskbridge.lnk") 'Start menu shortcut for all users'

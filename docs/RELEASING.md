@@ -148,6 +148,13 @@ The installer installs just for the current user by default (into
 either. Its first screen also offers "For everyone", which installs to Program Files and asks for
 administrator rights (silently: `/ALLUSERS`).
 
+If Tailscale isn't installed, the options page has "Install Tailscale (needed to connect)",
+ticked. Setup then downloads Tailscale's installer (about 170 MB) from pkgs.tailscale.com and
+runs it with `msiexec /passive` once Deskbridge is in place; Windows asks for permission for that
+part. If the download or install fails, Setup says so and finishes anyway: the app offers the
+same install in its first steps. Updates (`/UPDATE`) never offer it. Silently:
+`/MERGETASKS=!installtailscale` leaves it out.
+
 ### macOS (without the secrets above)
 
 Opening the app says *"Deskbridge" can't be opened because Apple cannot check it for malicious

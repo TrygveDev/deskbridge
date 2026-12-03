@@ -51,18 +51,23 @@ Set-ItemProperty $personalize AppsUseLightTheme ([int]($Theme -eq 'light'))
 Set-ItemProperty $personalize SystemUsesLightTheme ([int]($Theme -eq 'light'))
 
 # The setup's windows are titled "Install Deskbridge": first the who-is-it-for dialog, then the
-# wizard (class TWizardForm).
+# wizard (class TWizardForm), and message boxes. Returns 0 if none shows up in time.
 function Wait-Window([bool] $Wizard, [int] $Seconds = 60) {
     $deadline = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $deadline) {
         foreach ($line in [ShotWin]::List()) {
             $h, $class, $title = $line.Split('|', 3)
-            if ($title -eq 'Install Deskbridge' -and (($class -eq 'TWizardForm') -eq $Wizard)) { return [IntPtr][long]$h }
+            if (($title -in @('Install Deskbridge', 'Setup')) -and (($class -eq 'TWizardForm') -eq $Wizard)) { return [IntPtr][long]$h }
         }
         Start-Sleep -Milliseconds 250
     }
-    [ShotWin]::List() | Where-Object { $_ -notlike '*||' } | Write-Host
-    throw "no setup window (wizard: $Wizard) within $Seconds s"
+    [ShotWin]::List() | Write-Host
+    [IntPtr]::Zero
+}
+function Need-Window([bool] $Wizard, [int] $Seconds = 60) {
+    $h = Wait-Window $Wizard $Seconds
+    if ($h -eq [IntPtr]::Zero) { throw "no setup window (wizard: $Wizard) within $Seconds s" }
+    $h
 }
 function Save-Window([IntPtr] $Handle, [string] $Name) {
     [ShotWin]::SetForegroundWindow($Handle) | Out-Null
@@ -92,18 +97,28 @@ function Press-Enter([IntPtr] $Handle) {
 
 $proc = Start-Process $Setup -PassThru
 try {
-    $who = Wait-Window $false
+    $who = Need-Window $false
     Save-Window $who '1-who'
     Press-Enter $who                    # Just for me (the default)
-    $w = Wait-Window $true
+    $w = Need-Window $true
     Save-Window $w '2-welcome'
     Press-Enter $w                      # Next
     Save-Window $w '3-folder'
     Press-Enter $w                      # Next
     Save-Window $w '4-options'
     Press-Enter $w                      # Install
+    # With "Install Tailscale" ticked (Tailscale isn't on the runner) the download page shows.
+    # release.yml points pkgs.tailscale.com at an address that never answers, so the download
+    # times out and Setup says so and carries on, and nothing is installed.
+    Start-Sleep -Seconds 2
+    Save-Window $w '5-downloading-tailscale'
+    $msg = Wait-Window $false 240
+    if ($msg -ne [IntPtr]::Zero) {
+        Save-Window $msg '6-tailscale-not-downloaded'
+        Press-Enter $msg                # OK
+    }
     Start-Sleep -Seconds 8              # installing takes a second or two
-    Save-Window $w '5-finished'
+    Save-Window $w '7-finished'
     Press-Enter $w                      # Finish (opens Deskbridge)
     $proc.WaitForExit(60000) | Out-Null
 } catch {

@@ -87,6 +87,8 @@ UninstallDisplayName=Deskbridge
 WizardStyle=modern dynamic
 WizardImageFile=wizard\large-*.png
 WizardSmallImageFile=wizard\small-*.png
+WizardImageFileDynamicDark=wizard\large-*.png
+WizardSmallImageFileDynamicDark=wizard\small-*.png
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir={#OutputDir}
@@ -129,7 +131,19 @@ ConfirmUninstall=Remove %1 from this computer? Your settings are kept.
 UninstallStatusLabel=Removing %1.
 UninstalledAll=%1 was removed from this computer.
 
+[CustomMessages]
+TailscaleDownloadTitle=Downloading Tailscale
+TailscaleDownloadDesc=Deskbridge connects your computers through Tailscale.
+TailscaleInstalling=Installing Tailscale...
+TailscaleLater=Deskbridge will offer to install it again when it opens.
+TailscaleDownloadFailed=Tailscale couldn't be downloaded (%1).
+TailscaleCancelled=Tailscale wasn't installed.
+TailscaleFailed=Tailscale's installer stopped (code %1).
+
 [Tasks]
+; Only when Tailscale isn't installed, and never on updates. Downloads Tailscale's installer
+; (about 170 MB) and runs it after Deskbridge is installed; it asks Windows for permission itself.
+Name: "installtailscale"; Description: "Install Tailscale (needed to connect)"; Check: OfferTailscale
 Name: "desktopicon"; Description: "Add a shortcut to the desktop"; Flags: unchecked
 ; Same switch as "Open when I sign in" in the app (crates/app/src/autostart.rs).
 Name: "startup"; Description: "Open Deskbridge when I sign in"; Flags: unchecked
@@ -164,6 +178,9 @@ const
 
 var
   TasksPageShown: Boolean;
+  DownloadPage: TDownloadWizardPage;
+  TailscaleMsi: String;
+  TailscaleTried: Boolean;
 
 // /UPDATE on the command line: the in-app updater is running us.
 function IsUpdate(): Boolean;
@@ -174,6 +191,98 @@ begin
   for I := 1 to ParamCount do
     if CompareText(ParamStr(I), '/UPDATE') = 0 then
       Result := True;
+end;
+
+function TailscaleInstalled(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{commonpf64}\Tailscale\tailscale.exe')) or
+    FileExists(ExpandConstant('{commonpf32}\Tailscale\tailscale.exe'));
+end;
+
+function OfferTailscale(): Boolean;
+begin
+  Result := not IsUpdate and not TailscaleInstalled;
+end;
+
+// The same installers the app's own "Install Tailscale" button uses (tailscale_setup.rs).
+function TailscaleUrl(): String;
+begin
+  if IsArm64 then
+    Result := 'https://pkgs.tailscale.com/stable/tailscale-setup-latest-arm64.msi'
+  else
+    Result := 'https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi';
+end;
+
+function OnDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
+begin
+  Result := True;
+end;
+
+procedure InitializeWizard();
+begin
+  DownloadPage := CreateDownloadPage(CustomMessage('TailscaleDownloadTitle'), CustomMessage('TailscaleDownloadDesc'), @OnDownloadProgress);
+  DownloadPage.ShowBaseNameInsteadOfUrl := True;
+end;
+
+// Downloads Tailscale's installer on the last page before installing, if that task is ticked.
+// A failure is said and skipped: the app offers the same install.
+procedure DownloadTailscale();
+begin
+  if TailscaleTried or not WizardIsTaskSelected('installtailscale') then
+    Exit;
+  TailscaleTried := True;
+  DownloadPage.Clear;
+  DownloadPage.Add(TailscaleUrl, 'tailscale-setup.msi', '');
+  DownloadPage.Show;
+  try
+    try
+      DownloadPage.Download;
+      TailscaleMsi := ExpandConstant('{tmp}\tailscale-setup.msi');
+    except
+      Log('Tailscale download failed: ' + GetExceptionMessage);
+      if not DownloadPage.AbortedByUser then
+        SuppressibleMsgBox(FmtMessage(CustomMessage('TailscaleDownloadFailed'), [GetExceptionMessage]) + #13#10#13#10 +
+          CustomMessage('TailscaleLater'), mbInformation, MB_OK, IDOK);
+    end;
+  finally
+    DownloadPage.Hide;
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  if (CurPageID = wpSelectTasks) or (CurPageID = wpReady) then
+    DownloadTailscale;
+  Result := True;
+end;
+
+// Runs the downloaded installer once Deskbridge is in place: /passive shows only a progress bar;
+// Windows asks for permission first.
+procedure InstallTailscale();
+var
+  Code: Integer;
+  Msg: String;
+begin
+  if TailscaleMsi = '' then
+    Exit;
+  WizardForm.StatusLabel.Caption := CustomMessage('TailscaleInstalling');
+  if not Exec(ExpandConstant('{sys}\msiexec.exe'), '/i "' + TailscaleMsi + '" /passive /norestart', '',
+    SW_SHOW, ewWaitUntilTerminated, Code) then
+    Code := -1;
+  Log(Format('Tailscale installer exit code: %d', [Code]));
+  case Code of
+    0, 1641, 3010: Exit;
+    1602, 1223: Msg := CustomMessage('TailscaleCancelled');
+  else
+    Msg := FmtMessage(CustomMessage('TailscaleFailed'), [IntToStr(Code)]);
+  end;
+  SuppressibleMsgBox(Msg + #13#10#13#10 + CustomMessage('TailscaleLater'), mbInformation, MB_OK, IDOK);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    InstallTailscale;
 end;
 
 // Ends every deskbridge.exe started from {app} (the app and its viewer windows), and waits for
@@ -200,10 +309,14 @@ begin
   Result := '';
 end;
 
-// The startup option starts out as it is now, so it agrees with the app's own switch. Only when
-// someone sees the page: silent installs take /TASKS, or the previous install's choices.
+// The options page is the last before installing (there's no Ready page), so its button says
+// Install. The first time it shows, the startup option starts out as it is now, so it agrees with
+// the app's own switch, and Tailscale is ticked if it's offered. Only when someone sees the
+// page: silent installs take /TASKS, or the previous install's choices.
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  if CurPageID = wpSelectTasks then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
   if (CurPageID = wpSelectTasks) and not TasksPageShown and not WizardSilent then
   begin
     TasksPageShown := True;
@@ -211,6 +324,8 @@ begin
       WizardSelectTasks('startup')
     else
       WizardSelectTasks('!startup');
+    if OfferTailscale then
+      WizardSelectTasks('installtailscale');
   end;
 end;
 

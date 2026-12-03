@@ -111,7 +111,8 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup --no-progress -y
           }
-          "Inno Setup $((Get-Item $iscc).VersionInfo.ProductVersion)"
+          $inno = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1' -ErrorAction SilentlyContinue
+          "Inno Setup $($inno.DisplayVersion)"
           & $iscc /Qp "/DAppVersion=$env:VERSION" "/DAppVersionNumeric=$env:NUMERIC" `
             "/DSourceExe=$PWD\target\release\deskbridge.exe" "/DOutputDir=$PWD\dist" `
             packaging\windows\deskbridge.iss
@@ -121,9 +122,22 @@ jobs:
         shell: powershell
         run: |
           $setup = "dist\Deskbridge-$env:VERSION-windows-x64-setup.exe"
-          foreach ($theme in 'dark', 'light') {
-            & .github\scripts\windows-wizard-screenshots.ps1 -Setup $setup -Out screenshots -Theme $theme
+          # The wizard ticks "Install Tailscale" here. Point Tailscale's download server at an
+          # address that never answers, so the runner shows the download page and the "couldn't
+          # download" message, and never installs Tailscale.
+          $hosts = "$env:windir\System32\drivers\etc\hosts"
+          Copy-Item $hosts "$env:RUNNER_TEMP\hosts.bak"
+          Add-Content $hosts "`r`n10.255.255.1 pkgs.tailscale.com"
+          ipconfig /flushdns | Out-Null
+          try {
+            foreach ($theme in 'dark', 'light') {
+              & .github\scripts\windows-wizard-screenshots.ps1 -Setup $setup -Out screenshots -Theme $theme
+            }
+          } finally {
+            Copy-Item "$env:RUNNER_TEMP\hosts.bak" $hosts -Force
+            ipconfig /flushdns | Out-Null
           }
+          if (Test-Path "$env:ProgramFiles\Tailscale\tailscale.exe") { throw "Tailscale got installed on the runner" }
       - name: Test the installer and the in-app update (per user, /UPDATE, uninstall, all users)
         shell: pwsh
         run: .github\scripts\windows-installer-test.ps1 -Setup "dist\Deskbridge-$env:VERSION-windows-x64-setup.exe"
