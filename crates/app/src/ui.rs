@@ -82,14 +82,15 @@ pub fn panel(id: &'static str, width: f32, max_height: Pixels) -> Stateful<Div> 
         .border_color(rgba(0xffffff1a))
 }
 
+/// A small section label in a menu (sentence case).
 pub fn header(text: impl Into<SharedString>) -> Div {
     div()
         .px(px(10.))
         .pt(px(8.))
         .pb(px(4.))
-        .text_size(px(10.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgba(0xffffff66))
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgba(0xffffff8c))
         .child(text.into())
 }
 
@@ -125,7 +126,7 @@ pub fn row(id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
         .px(px(10.))
         .py(px(6.))
         .rounded(px(6.))
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(rgba(0xffffff1f))))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(rgba(0xffffff1f))).active(|s| s.bg(rgba(0xffffff2e))))
         .when(!enabled, |d| d.opacity(0.4))
 }
 
@@ -166,11 +167,13 @@ pub fn icon_button(id: &'static str, name: &'static str) -> Stateful<Div> {
         .rounded(px(6.))
         .cursor_pointer()
         .hover(|s| s.bg(rgba(0xffffff26)))
+        .active(|s| s.bg(rgba(0xffffff3d)))
         .child(icon(name, 16.).text_color(rgb(0xffffff)))
 }
 
-/// A "NAME | STATE" toggle, a fixed `width` so the pill doesn't jump as states change.
-pub fn chip(id: &'static str, name: &'static str, state: String, on: bool, width: f32) -> Stateful<Div> {
+/// An on/off toggle in the pill: filled when on, outlined when off; a fixed `width` so the
+/// pill doesn't shift.
+pub fn chip(id: &'static str, name: &'static str, on: bool, width: f32) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(24.))
@@ -180,16 +183,19 @@ pub fn chip(id: &'static str, name: &'static str, state: String, on: bool, width
         .flex_none()
         .items_center()
         .justify_center()
-        .gap(px(5.))
-        .rounded(px(5.))
+        .rounded(px(6.))
         .cursor_pointer()
-        .text_size(px(11.))
-        .font_weight(FontWeight::BOLD)
-        .when(on, |d| d.bg(rgb(0xffffff)).text_color(rgb(0x000000)))
-        .when(!on, |d| d.border_1().border_color(rgba(0xffffff55)).text_color(rgba(0xffffffaa)).hover(|s| s.bg(rgba(0xffffff26))))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .when(on, |d| d.bg(rgb(0xffffff)).text_color(rgb(0x000000)).active(|s| s.opacity(0.85)))
+        .when(!on, |d| {
+            d.border_1()
+                .border_color(rgba(0xffffff55))
+                .text_color(rgba(0xffffffcc))
+                .hover(|s| s.bg(rgba(0xffffff26)))
+                .active(|s| s.bg(rgba(0xffffff3d)))
+        })
         .child(name)
-        .child(div().opacity(0.45).child("|"))
-        .child(state)
 }
 
 /// A button that opens a menu: its text and a small chevron.
@@ -214,7 +220,7 @@ pub fn menu_button(id: &'static str, text: String, open: bool) -> Stateful<Div> 
 
 // The app's windows: a dark page with cards.
 
-pub const ACCENT: u32 = 0x4f8cff;
+pub const ACCENT: u32 = 0x2e6fe6;
 pub const PAGE: u32 = 0x0f1115;
 pub const CARD: u32 = 0x181b21;
 pub const LINE: u32 = 0x262a33;
@@ -223,7 +229,7 @@ pub const MUTED: u32 = 0x9aa1ad;
 
 /// A rounded card on the page.
 pub fn card() -> Div {
-    div().flex().flex_col().p(px(18.)).gap(px(10.)).rounded(px(12.)).bg(rgb(CARD)).border_1().border_color(rgb(LINE))
+    div().flex().flex_col().p(px(18.)).gap(px(10.)).rounded(px(10.)).bg(rgb(CARD)).border_1().border_color(rgb(LINE))
 }
 
 pub fn title(text: impl Into<SharedString>) -> Div {
@@ -249,13 +255,21 @@ pub fn button(id: impl Into<ElementId>, text: impl Into<SharedString>, primary: 
         .items_center()
         .justify_center()
         .gap(px(6.))
-        .rounded(px(8.))
+        .rounded(px(6.))
         .cursor_pointer()
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
-        .when(primary, |d| d.bg(rgb(ACCENT)).text_color(rgb(0xffffff)).hover(|s| s.bg(rgb(0x6a9dff))))
+        // Feedback on the press itself, not the release.
+        .when(primary, |d| {
+            d.bg(rgb(ACCENT)).text_color(rgb(0xffffff)).hover(|s| s.bg(rgb(0x3d7ef0))).active(|s| s.bg(rgb(0x2560c9)))
+        })
         .when(!primary, |d| {
-            d.bg(rgba(0xffffff0f)).border_1().border_color(rgb(LINE)).text_color(rgb(TEXT)).hover(|s| s.bg(rgba(0xffffff1f)))
+            d.bg(rgba(0xffffff0f))
+                .border_1()
+                .border_color(rgb(LINE))
+                .text_color(rgb(TEXT))
+                .hover(|s| s.bg(rgba(0xffffff1f)))
+                .active(|s| s.bg(rgba(0xffffff2e)))
         })
         .child(text.into())
 }
@@ -273,7 +287,7 @@ pub fn badge(text: impl Into<SharedString>, color: u32) -> Div {
         .child(text.into())
 }
 
-/// An icon in a rounded square, for list rows.
+/// An icon in a rounded square, for list rows (it identifies the row: a device's kind).
 pub fn tile(name: &'static str, color: u32) -> Div {
     div()
         .size(px(36.))
@@ -327,8 +341,8 @@ pub fn divider() -> Div {
     div().w(px(1.)).h(px(18.)).mx(px(4.)).flex_none().bg(rgba(0xffffff33))
 }
 
-/// A damped spring for the controls sliding in and out: retargeting keeps the velocity, so it
-/// turns around smoothly.
+/// A live spring for the viewer's controls sliding in and out: retargeting mid-flight keeps the
+/// velocity, so it turns around smoothly when you change your mind.
 #[derive(Clone, Copy)]
 pub struct Spring {
     pub pos: f32,
@@ -336,8 +350,9 @@ pub struct Spring {
 }
 
 impl Spring {
-    const STIFFNESS: f32 = 380.0;
-    const DAMPING_RATIO: f32 = 0.75;
+    // Response 0.35 s, critically damped (docs/DESIGN.md): stiffness = (2π / response)².
+    const STIFFNESS: f32 = 322.0;
+    const DAMPING_RATIO: f32 = 1.0;
 
     pub fn at(pos: f32) -> Spring {
         Spring { pos, vel: 0.0 }
@@ -366,70 +381,96 @@ impl Spring {
     }
 }
 
-// Motion: things arrive (fade and rise, one after another), spinners turn, live dots breathe.
-// Each animation is keyed by its element id: a new id (a new page, step or row) plays it again.
+// Motion. Every transition is a spring (see docs/DESIGN.md): critically damped, response
+// 0.35 s, so it settles without bouncing. gpui animations run on a 0..1 clock; `spring` maps
+// that clock onto the spring's real displacement curve over its settle time. Each animation
+// is keyed by its element id: a new id (a new page, step or row) plays it again.
 
 use gpui::{Animation, AnimationExt, Transformation, percentage};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// Fades `el` in while it rises a few pixels, starting `delay_ms` after it first appears.
+/// The OS asked for less motion: transitions become instant.
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+
+pub fn set_reduce_motion(on: bool) {
+    REDUCE_MOTION.store(on, Ordering::Relaxed);
+}
+
+/// A damped spring from 0 to 1: `response` is roughly its period in seconds, `damping` its
+/// damping ratio (1 = critically damped, no overshoot). Returns how long it takes to settle
+/// (within 0.1%) and the curve over that time, normalised to end exactly at 1.
+pub fn spring(response: f32, damping: f32) -> (Duration, impl Fn(f32) -> f32 + Clone) {
+    let omega = std::f32::consts::TAU / response.max(0.01);
+    let zeta = damping.clamp(0.05, 1.0);
+    let x = move |t: f32| -> f32 {
+        if zeta >= 0.999 {
+            1.0 - (1.0 + omega * t) * (-omega * t).exp()
+        } else {
+            let wd = omega * (1.0 - zeta * zeta).sqrt();
+            let decay = (-zeta * omega * t).exp();
+            1.0 - decay * ((wd * t).cos() + zeta * omega / wd * (wd * t).sin())
+        }
+    };
+    // Settle time: when the envelope is within 0.1% of rest.
+    let settle = (9.2_f32 / (zeta * omega)).max(0.05);
+    let end = x(settle);
+    (Duration::from_secs_f32(settle), move |p: f32| x(p * settle) / end)
+}
+
+/// The house spring: critically damped, 0.35 s.
+fn house() -> Animation {
+    if REDUCE_MOTION.load(Ordering::Relaxed) {
+        return Animation::new(Duration::from_millis(1));
+    }
+    let (d, curve) = spring(0.35, 1.0);
+    Animation::new(d).with_easing(curve)
+}
+
+/// The house spring, starting `delay_ms` later (for things that arrive one after another).
+fn house_after(delay_ms: u64) -> Animation {
+    if REDUCE_MOTION.load(Ordering::Relaxed) || delay_ms == 0 {
+        return house();
+    }
+    let (d, curve) = spring(0.35, 1.0);
+    let delay = delay_ms as f32 / 1000.0;
+    let total = d.as_secs_f32() + delay;
+    let start = delay / total;
+    Animation::new(Duration::from_secs_f32(total)).with_easing(move |t| curve(((t - start) / (1.0 - start)).clamp(0.0, 1.0)))
+}
+
+/// Settles `el` into place from a few pixels below (things arriving; rows one after another).
 pub fn appear<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     delay_ms: u64,
     el: E,
 ) -> gpui::AnimationElement<E> {
-    let total = 380 + delay_ms;
-    let start = delay_ms as f32 / total as f32;
-    el.with_animation(
-        id,
-        Animation::new(Duration::from_millis(total)).with_easing(move |t| {
-            let t = ((t - start) / (1.0 - start)).clamp(0.0, 1.0);
-            gpui::ease_out_quint()(t)
-        }),
-        |el, t| el.opacity(t).relative().top(px((1.0 - t) * 10.0)),
-    )
+    el.with_animation(id, house_after(delay_ms), |el, t| el.opacity(t.min(1.0)).relative().top(px((1.0 - t) * 10.0)))
 }
 
-/// A page sliding in from the right (onboarding steps).
-pub fn slide_in<E: Styled + IntoElement + 'static>(id: impl Into<ElementId>, el: E) -> gpui::AnimationElement<E> {
-    el.with_animation(
-        id,
-        Animation::new(Duration::from_millis(420)).with_easing(gpui::ease_out_quint()),
-        |el, t| el.opacity(t).relative().left(px((1.0 - t) * 28.0)),
-    )
+/// Settles `el` down from just above (a menu hanging from the button that opened it).
+pub fn drop_in<E: Styled + IntoElement + 'static>(id: impl Into<ElementId>, el: E) -> gpui::AnimationElement<E> {
+    el.with_animation(id, house(), |el, t| el.opacity(t.min(1.0)).relative().top(px((1.0 - t) * -8.0)))
 }
 
-/// A turning ring, for "working on it".
+/// A page sliding in from the side you're moving toward: forward from the right, back from
+/// the left.
+pub fn slide_in<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    from_left: bool,
+    el: E,
+) -> gpui::AnimationElement<E> {
+    let dir = if from_left { -1.0 } else { 1.0 };
+    el.with_animation(id, house(), move |el, t| el.opacity(t.min(1.0)).relative().left(px((1.0 - t) * 32.0 * dir)))
+}
+
+/// A turning ring, for work really in progress (it goes when the work is done).
 pub fn spinner(id: impl Into<ElementId>, size: f32, color: u32) -> impl IntoElement {
-    icon("refresh", size)
-        .text_color(rgb(color))
-        .with_animation(id, Animation::new(Duration::from_millis(900)).repeat(), |svg, t| {
-            svg.with_transformation(Transformation::rotate(percentage(t)))
-        })
-}
-
-/// A dot that breathes: something live.
-pub fn pulse_dot(id: impl Into<ElementId>, color: u32) -> impl IntoElement {
-    div()
-        .size(px(8.))
-        .flex_none()
-        .rounded_full()
-        .bg(rgb(color))
-        .with_animation(id, Animation::new(Duration::from_millis(1600)).repeat().with_easing(gpui::ease_in_out), |d, t| {
-            // 1 → 0.35 → 1
-            d.opacity(1.0 - 0.65 * (1.0 - (2.0 * t - 1.0).abs()))
-        })
-}
-
-/// A pop: drops in from slightly above with a small overshoot, and settles (a tick appearing).
-pub fn pop<E: Styled + IntoElement + 'static>(id: impl Into<ElementId>, el: E) -> gpui::AnimationElement<E> {
-    el.with_animation(id, Animation::new(Duration::from_millis(520)), |el, t| {
-        // Back-out easing: past 1 and back.
-        let c = 1.9;
-        let u = t - 1.0;
-        let y = 1.0 + (c + 1.0) * u * u * u + c * u * u;
-        el.opacity((t * 2.5).min(1.0)).relative().top(px((1.0 - y) * -14.0))
-    })
+    icon("refresh", size).text_color(rgb(color)).with_animation(
+        id,
+        Animation::new(Duration::from_millis(if REDUCE_MOTION.load(Ordering::Relaxed) { 2400 } else { 900 })).repeat(),
+        |svg, t| svg.with_transformation(Transformation::rotate(percentage(t))),
+    )
 }
 
 /// A shell command to copy (Linux setup).
@@ -440,7 +481,7 @@ pub fn command(text: &'static str) -> Div {
         .gap(px(8.))
         .px(px(12.))
         .py(px(9.))
-        .rounded(px(8.))
+        .rounded(px(6.))
         .bg(rgb(0x0b0d11))
         .border_1()
         .border_color(rgb(LINE))
@@ -449,4 +490,26 @@ pub fn command(text: &'static str) -> Div {
         .text_color(rgb(0xd7dde8))
         .child(div().text_color(rgb(0x6b7385)).child("$"))
         .child(div().flex_1().min_w(px(0.)).child(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spring;
+
+    #[test]
+    fn springs_start_at_zero_settle_at_one_and_critical_ones_never_overshoot() {
+        let (d, curve) = spring(0.35, 1.0);
+        assert!((0.45..0.6).contains(&d.as_secs_f32()), "{d:?}");
+        assert!(curve(0.0).abs() < 1e-6);
+        assert!((curve(1.0) - 1.0).abs() < 1e-6);
+        let mut last = 0.0;
+        for i in 1..=100 {
+            let v = curve(i as f32 / 100.0);
+            assert!(v >= last - 1e-6 && v <= 1.0 + 1e-6, "critically damped: monotonic, no overshoot");
+            last = v;
+        }
+        // An underdamped one does overshoot.
+        let (_, bouncy) = spring(0.35, 0.6);
+        assert!((0..100).any(|i| bouncy(i as f32 / 100.0) > 1.01));
+    }
 }

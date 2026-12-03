@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, App, AppContext, Bounds, Context, IntoElement, ParentElement, Render, StatefulInteractiveElement,
+    App, AppContext, Bounds, Context, IntoElement, ParentElement, Render, StatefulInteractiveElement,
     Styled, TitlebarOptions,
     WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, px,
     rgb, rgba, size,
@@ -54,7 +54,7 @@ impl Render for Approval {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(ui::pop("ask-icon", ui::tile("shield", ui::AMBER)))
+                    .child(ui::tile("shield", ui::AMBER))
                     .child(
                         div()
                             .flex()
@@ -135,7 +135,8 @@ pub(super) struct Banner {
 impl Render for Banner {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let who = if self.user.is_empty() { self.name.clone() } else { format!("{} ({})", self.name, self.user) };
-        div()
+        // It drops in from the top edge of the screen, where it lives.
+        ui::drop_in("banner-in", div()
             .size_full()
             .flex()
             .items_center()
@@ -144,7 +145,7 @@ impl Render for Banner {
             .bg(rgb(0x1d2027))
             .border_1()
             .border_color(rgb(0x343a46))
-            .child(ui::pulse_dot("viewing-dot", ui::RED))
+            .child(ui::dot(ui::RED))
             .child(
                 div()
                     .flex_1()
@@ -155,10 +156,8 @@ impl Render for Banner {
             )
             .child(ui::button("banner-stop", "Disconnect", true).on_click(cx.listener(|this, _, _, cx| {
                 let _ = this.home.update(cx, |home, cx| home.disconnect_viewer(cx));
-            })))
-            .with_animation("banner-in", Animation::new(Duration::from_millis(350)).with_easing(gpui::ease_out_quint()), |d, t| {
-                d.opacity(t)
-            })
+            }))))
+
     }
 }
 

@@ -98,10 +98,13 @@ struct Home {
     toasts: u64,
     /// Opens when you sign in to this computer.
     autostart: bool,
+    /// The last move went back (pages slide in from the side you're moving toward).
+    back: bool,
 }
 
 impl Home {
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.back = false;
         self.page = page;
         self.menu_open = false;
         cx.notify();
@@ -129,6 +132,7 @@ impl Home {
             let i = steps.iter().position(|s| *s == cur).unwrap_or(0);
             if i > 0 {
                 self.go(Page::Onboarding(steps[i - 1]), cx);
+                self.back = true;
             }
         }
     }
@@ -420,6 +424,7 @@ pub fn run(minimized: bool) {
     let watch = Arc::new(Watch { ts: Mutex::new(tailscale::state()), waker });
     watch_tailscale(watch.clone());
 
+    ui::set_reduce_motion(!crate::platform::animations_enabled());
     Application::new().with_assets(ui::Assets).run(move |cx: &mut App| {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![
@@ -517,6 +522,7 @@ pub fn run(minimized: bool) {
                         toast: None,
                         toasts: 0,
                         autostart: crate::autostart::enabled(),
+                        back: false,
                     }
                 })
             })

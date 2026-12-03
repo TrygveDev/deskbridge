@@ -2,8 +2,9 @@
 
     python packaging/icon/make_icon.py
 
-Two screens, the near one solid, the far one faint, joined by a bridge arc, on a rounded
-square with a blue-to-violet gradient. Drawn at 4x and scaled down for smooth edges.
+Two screens joined by a bridge arc (the app's one identity motif), white on a flat cobalt
+rounded square (#2E6FE6, the app's accent; see docs/DESIGN.md). Drawn at 4x and scaled down
+for smooth edges.
 """
 from pathlib import Path
 
@@ -20,7 +21,7 @@ def lerp(a, b, t):
 def draw() -> Image.Image:
     # Background: diagonal gradient, rounded square (macOS-style proportions: 824 of 1024).
     grad = Image.new("RGBA", (S, S))
-    top, bottom = (59, 108, 255), (124, 77, 255)
+    top = bottom = (46, 111, 230)  # flat cobalt: no gradient
     gp = grad.load()
     for y in range(S):
         for x in range(0, S, 4):

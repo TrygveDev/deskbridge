@@ -3,7 +3,7 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px, rgb,
+    Context, FontWeight, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px, rgb,
     rgba,
 };
 
@@ -19,7 +19,7 @@ impl Home {
             .flex()
             .gap(px(16.))
             .p(px(16.))
-            .child(ui::appear("left", 0, div().w(px(320.)).flex_none().flex().flex_col().gap(px(16.)).child(self.this_computer(cx))))
+            .child(div().w(px(320.)).flex_none().flex().flex_col().gap(px(16.)).child(self.this_computer(cx)))
             .child(div().flex_1().min_w(px(0.)).flex().flex_col().child(self.devices(cx)))
     }
 
@@ -32,12 +32,16 @@ impl Home {
             Some(host::State::Viewing { name, user }) => Some((name, user)),
             _ => None,
         };
-        let (dot, state, live): (u32, String, bool) = match (&self.service, &self.service_error, &self.ts) {
-            (_, _, Ts::NotInstalled | Ts::Stopped | Ts::NeedsLogin { .. }) => (ui::AMBER, "Tailscale isn't connected".into(), false),
-            (Some(_), _, _) if viewing.is_some() => (ui::ACCENT, format!("{} is viewing", viewing.as_ref().unwrap().0), true),
-            (Some(_), _, _) => (ui::GREEN, "Ready for remote control".into(), true),
-            (None, Some((e, _)), _) if self.settings.sharing => (ui::RED, e.clone(), false),
-            _ => (ui::MUTED, "Remote control is off".into(), false),
+        let (dot, state): (u32, String) = match (&self.service, &self.service_error, &self.ts) {
+            (_, _, Ts::NotInstalled | Ts::Stopped | Ts::NeedsLogin { .. }) => (ui::AMBER, "Tailscale isn't connected".into()),
+            (Some(_), _, _) if viewing.is_some() => (ui::RED, format!("{} is viewing this computer", viewing.as_ref().unwrap().0)),
+            (Some(_), _, _) => (ui::GREEN, "Ready: your devices can ask to connect".into()),
+            (None, Some((e, _)), _) if self.settings.sharing => (ui::RED, e.clone()),
+            (None, None, _) if self.settings.sharing && !self.settings.onboarded => {
+                (ui::AMBER, "Finish the welcome steps to start sharing".into())
+            }
+            (None, None, _) if self.settings.sharing => (ui::AMBER, "Starting…".into()),
+            _ => (ui::MUTED, "Remote control is off".into()),
         };
         let linux = cfg!(target_os = "linux");
         let mut card = ui::card()
@@ -46,13 +50,13 @@ impl Home {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(ui::tile(os_icon(this_os()), ui::ACCENT))
+                    .child(ui::tile(os_icon(this_os()), ui::TEXT))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .min_w(px(0.))
-                            .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(ui::MUTED)).child("THIS COMPUTER"))
+                            .child(div().text_size(px(12.)).text_color(rgb(ui::MUTED)).child("This computer"))
                             .child(ui::subtitle(name)),
                     ),
             )
@@ -61,7 +65,7 @@ impl Home {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(if live { ui::pulse_dot("status-dot", dot).into_any_element() } else { ui::dot(dot).into_any_element() })
+                    .child(ui::dot(dot))
                     .child(ui::body(state).flex_1().min_w(px(0.))),
             );
         if !linux {
@@ -115,7 +119,6 @@ impl Home {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(ui::icon("shield", 14.).text_color(rgb(ui::GREEN)))
                     .child(
                         div()
                             .flex()
@@ -199,7 +202,7 @@ impl Home {
                 .border_color(rgb(ui::LINE))
                 .when(online, |d| d.hover(|s| s.border_color(rgb(0x3a4252)).bg(rgb(0x1c2028))))
                 .when(!online, |d| d.opacity(0.5))
-                .child(ui::tile(os_icon(&p.os), if online { ui::ACCENT } else { ui::MUTED }))
+                .child(ui::tile(os_icon(&p.os), if online { ui::TEXT } else { ui::MUTED }))
                 .child(
                     div()
                         .flex()
@@ -212,7 +215,7 @@ impl Home {
                 .child(ui::badge(if online { "Online" } else { "Offline" }, if online { ui::GREEN } else { ui::MUTED }))
                 .when(online, |d| {
                     let (host, name) = (host.clone(), name.clone());
-                    d.child(ui::button(("connect", i), "Connect", true).on_click(cx.listener(move |this, _, _, cx| this.connect(host.clone(), name.clone(), cx))))
+                    d.child(ui::button(("connect", i), "Connect", false).on_click(cx.listener(move |this, _, _, cx| this.connect(host.clone(), name.clone(), cx))))
                 });
             list = list.child(ui::appear(("device-in", i), i as u64 * 60, row));
         }
@@ -221,7 +224,7 @@ impl Home {
 
     pub(super) fn render_about(&self, cx: &mut Context<Self>) -> gpui::Div {
         let repo = super::REPO;
-        div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.)).child(ui::pop("about-logo", ui::logo(92.))).child(
+        div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.)).child(ui::logo(88.)).child(
             ui::appear(
                 "about-text",
                 120,
@@ -289,9 +292,8 @@ impl Home {
                         cx.notify();
                     })))
                     .when(self.menu_open, |d| {
-                        d.child(ui::appear(
+                        d.child(ui::drop_in(
                             "menu-panel",
-                            0,
                             div()
                                 .absolute()
                                 .top(px(38.))

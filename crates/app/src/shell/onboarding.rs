@@ -18,13 +18,13 @@ impl Home {
         let index = steps.iter().position(|s| *s == step).unwrap_or(0);
         let dots = div().flex().gap(px(6.)).children(steps.iter().enumerate().map(|(i, _)| {
             div().h(px(6.)).rounded_full().w(px(if i == index { 22. } else { 6. })).bg(if i <= index {
-                rgb(ui::ACCENT)
+                rgb(ui::TEXT)
             } else {
                 rgba(0xffffff26)
             })
         }));
         let (content, can_continue, next_label): (gpui::AnyElement, bool, &str) = match step {
-            Step::Welcome => (self.step_welcome().into_any_element(), true, "Get started"),
+            Step::Welcome => (self.step_welcome().into_any_element(), true, "Set up this computer"),
             Step::Tailscale => (self.step_tailscale(cx).into_any_element(), matches!(self.ts, Ts::Running(_)), "Continue"),
             Step::Computers => (self.step_computers(cx).into_any_element(), true, "Continue"),
             Step::Permissions => (self.step_permissions(cx).into_any_element(), true, "Continue"),
@@ -43,7 +43,7 @@ impl Home {
                 .flex()
                 .flex_col()
                 .gap(px(24.))
-                .child(ui::slide_in(id, div().flex().flex_col().child(content)))
+                .child(ui::slide_in(id, self.back, div().flex().flex_col().child(content)))
                 .child(
                     div()
                         .flex()
@@ -75,38 +75,31 @@ impl Home {
     }
 
     fn step_welcome(&self) -> gpui::Div {
-        let feature = |i: u64, icon: &'static str, title: &'static str, text: &'static str| {
-            ui::appear(
-                ("feature", i as usize),
-                180 + i * 110,
-                div()
-                    .flex()
-                    .gap(px(12.))
-                    .child(ui::tile(icon, ui::ACCENT))
-                    .child(div().flex().flex_col().flex_1().min_w(px(0.)).child(ui::subtitle(title)).child(ui::body(text))),
-            )
-        };
         div()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(14.))
-            .child(ui::pop("logo", ui::logo(104.)))
-            .child(ui::title("Welcome to Deskbridge"))
+            .gap(px(16.))
+            .child(ui::logo(88.))
+            .child(ui::title("Use your other computers from this one").text_center())
             .child(
                 ui::body(
-                    "Use your other computers from this one: their screen, with your keyboard, mouse and sound, \
-                     and copy and paste between them. Mac, Windows and Linux, any way round.",
+                    "See another computer's screen in a window here, and use it with this keyboard, mouse and \
+                     headset. Copy on one, paste on the other.",
                 )
                 .text_center(),
             )
             .child(
-                ui::card()
-                    .w_full()
-                    .gap(px(14.))
-                    .child(feature(0, "lock", "Private by design", "Computers connect over Tailscale, your own encrypted network. Nothing goes through our servers; there aren't any."))
-                    .child(feature(1, "shield", "You decide who's in", "Nobody can see or control this computer unless you allow it, each time, or trust their device."))
-                    .child(feature(2, "cast", "Fast", "Hardware video, a direct connection, and your own pointer: built to feel like the other computer is right here.")),
+                div()
+                    .mt(px(8.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .text_size(px(12.5))
+                    .text_color(rgb(ui::MUTED))
+                    .text_center()
+                    .child("Windows and Mac computers can be shared. Any of them, Linux included, can connect.")
+                    .child("It runs over Tailscale, a private network between your own devices. There's no Deskbridge server in between."),
             )
     }
 
@@ -117,7 +110,7 @@ impl Home {
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .child(ui::pop("ts-ok", ui::tile("check", ui::GREEN)))
+                .child(ui::tile("check", ui::GREEN))
                 .child(
                     div()
                         .flex()
@@ -160,14 +153,7 @@ impl Home {
             ))
             .child(ui::card().gap(px(14.)).child(status).children(actions))
             .when(!matches!(self.ts, Ts::Running(_)), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(ui::pulse_dot("ts-live", ui::AMBER))
-                        .child(div().text_size(px(12.)).text_color(rgb(ui::MUTED)).child("Watching for Tailscale: this page moves on by itself once it's connected.")),
-                )
+                d.child(div().text_size(px(12.)).text_color(rgb(ui::MUTED)).child("This page updates by itself once Tailscale is connected."))
             })
     }
 
@@ -250,7 +236,7 @@ impl Home {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(ui::tile(os_icon(&p.os), if p.online { ui::ACCENT } else { ui::MUTED }))
+                    .child(ui::tile(os_icon(&p.os), if p.online { ui::TEXT } else { ui::MUTED }))
                     .child(
                         div()
                             .flex()
@@ -280,7 +266,6 @@ impl Home {
                         .flex()
                         .items_center()
                         .gap(px(12.))
-                        .child(ui::tile("link", ui::ACCENT))
                         .child(
                             div()
                                 .flex()
@@ -302,7 +287,7 @@ impl Home {
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .child(if ok { ui::pop(id, ui::tile("check", ui::GREEN)).into_any_element() } else { ui::tile("lock", ui::AMBER).into_any_element() })
+                .child(if ok { ui::tile("check", ui::GREEN) } else { ui::tile("lock", ui::AMBER) })
                 .child(div().flex().flex_col().flex_1().min_w(px(0.)).child(ui::subtitle(name)).child(ui::body(what)))
                 .when(!ok, |d| {
                     d.child(ui::button(id, "Allow…", true).on_click(cx.listener(move |_, _, _, cx| {

@@ -318,13 +318,13 @@ impl Viewer {
     fn mode_menu(&self, room: Pixels, status: &Status, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let mut menu = ui::panel("mode-menu", 270., room);
         if status.modes.is_empty() {
-            return menu.child(ui::header("RESOLUTION")).child(ui::note("Connect to see the modes."));
+            return menu.child(ui::header("Resolution")).child(ui::note("Connect to see the modes."));
         }
         // A Mac offers a display sized for this monitor (beside its own screen, or mirrored)
         // as well as its own screen; other computers just their screens' sizes.
         let sized_modes = status.modes.iter().any(|m| m.extended);
         if !sized_modes {
-            menu = menu.child(ui::header("RESOLUTION"));
+            menu = menu.child(ui::header("Resolution"));
             for (i, m) in status.modes.iter().copied().enumerate() {
                 let checked = status.mode == Some(m);
                 menu = menu.child(
@@ -335,7 +335,7 @@ impl Viewer {
             return menu;
         }
         let sized = status.mode.is_none_or(|m| m.extended);
-        menu = menu.child(ui::header("THE MAC'S SCREEN"));
+        menu = menu.child(ui::header("The Mac's screen"));
         for (i, a) in Arrangement::ALL.into_iter().enumerate() {
             let (text, detail) = match a {
                 Arrangement::Mirror => ("Mirror", "The Mac's screen shows the same"),
@@ -353,8 +353,8 @@ impl Viewer {
         }
         menu = menu.child(ui::rule());
         let groups = [
-            (true, "SIZED FOR THIS MONITOR", "The Mac's desktop at this monitor's size."),
-            (false, "THE MAC'S OWN SIZE", "The Mac's built-in screen as it is."),
+            (true, "Sized for this monitor", "The Mac's desktop at this monitor's size."),
+            (false, "The Mac's own size", "The Mac's built-in screen as it is."),
         ];
         for (extended, title, note) in groups {
             let modes: Vec<(usize, Mode)> =
@@ -383,7 +383,7 @@ impl Viewer {
     }
 
     fn quality_menu(&self, room: Pixels, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let mut menu = ui::panel("quality-menu", 240., room).child(ui::header("BITRATE"));
+        let mut menu = ui::panel("quality-menu", 240., room).child(ui::header("Bitrate"));
         for (i, mbps) in BITRATES.into_iter().enumerate() {
             let detail = match mbps {
                 20 => Some("Weak Wi-Fi".to_string()),
@@ -399,7 +399,7 @@ impl Viewer {
         // This build decodes H.264 only on Linux.
         let hevc_here = !cfg!(target_os = "linux");
         menu.child(ui::rule())
-            .child(ui::header("CODEC"))
+            .child(ui::header("Codec"))
             .child(
                 ui::item("hevc", "HEVC".into(), Some("Sharper at the same bitrate".into()), self.settings.hevc && hevc_here, hevc_here)
                     .on_click(cx.listener(|this, _, _, cx| this.pick_codec(Codec::Hevc, cx))),
@@ -415,7 +415,7 @@ impl Viewer {
         let mac_here = Os::this() == Os::MacOs;
         let between_mac_and_pc = (status.host_os == Os::MacOs) != mac_here;
         let mut menu = ui::panel("settings-menu", 280., room)
-            .child(ui::header("WINDOW"))
+            .child(ui::header("Window"))
             .child(ui::switch("start-fullscreen", "Open in fullscreen", self.settings.start_fullscreen).on_click(
                 cx.listener(|this, _, _, cx| {
                     this.settings.start_fullscreen = !this.settings.start_fullscreen;
@@ -435,7 +435,7 @@ impl Viewer {
             };
             menu = menu
                 .child(ui::rule())
-                .child(ui::header("KEYBOARD"))
+                .child(ui::header("Keyboard"))
                 .child(ui::switch("mac-keys", label, self.settings.mac_keys).on_click(cx.listener(|this, _, _, cx| {
                     this.settings.mac_keys = !this.settings.mac_keys;
                     input::set_native_modifiers(this.settings.mac_keys);
@@ -445,7 +445,7 @@ impl Viewer {
                 .child(ui::note(if self.settings.mac_keys { on } else { off }.to_string()));
         }
         menu.child(ui::rule())
-            .child(ui::header("SOUND"))
+            .child(ui::header("Sound"))
             .child(ui::switch("audio", "Play its sound here", self.settings.audio).on_click(cx.listener(|this, _, _, cx| {
                 this.settings.audio = !this.settings.audio;
                 this.audio_changed();
@@ -459,7 +459,7 @@ impl Viewer {
                 },
             )))
             .child(ui::rule())
-            .child(ui::header("CLIPBOARD"))
+            .child(ui::header("Clipboard"))
             .child(ui::switch("clipboard", "Share the clipboard", self.settings.clipboard).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.settings.clipboard = !this.settings.clipboard;
@@ -470,7 +470,7 @@ impl Viewer {
             )))
             .child(ui::note(format!("Text copied here pastes on {there}, and back. Passwords stay put.")))
             .child(ui::rule())
-            .child(ui::header("SHORTCUTS"))
+            .child(ui::header("Shortcuts"))
             .child(ui::note(
                 "Ctrl+Alt+Shift+F fullscreen · +M these controls · +S stats. Rest the pointer on the bottom edge for the controls.",
             ))
@@ -488,10 +488,11 @@ impl Viewer {
     fn render_controls(&mut self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let viewport = window.viewport_size();
         let room = (viewport.height - px(90.)).max(px(160.));
+        // Menus rise out of the pill that opened them.
         let menu = match self.menu {
-            Some(Menu::Mode) => Some(self.mode_menu(room, status, cx)),
-            Some(Menu::Quality) => Some(self.quality_menu(room, cx)),
-            Some(Menu::Settings) => Some(self.settings_menu(room, status, cx)),
+            Some(Menu::Mode) => Some(ui::appear("menu-mode", 0, self.mode_menu(room, status, cx))),
+            Some(Menu::Quality) => Some(ui::appear("menu-quality", 0, self.quality_menu(room, cx))),
+            Some(Menu::Settings) => Some(ui::appear("menu-settings", 0, self.settings_menu(room, status, cx))),
             None => None,
         };
 
@@ -575,7 +576,7 @@ impl Viewer {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Quality, cx))),
             )
             .child(
-                ui::chip("stats", "STATS", if stats { "ON".into() } else { "OFF".into() }, stats, 84.)
+                ui::chip("stats", "Stats", stats, 58.)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_stats(cx))),
             )
             .child(ui::divider())
@@ -954,6 +955,7 @@ pub fn run(args: Args) {
     platform::clipboard::start(commands.clone(), settings.clipboard);
     let start_fullscreen = args.fullscreen || settings.start_fullscreen;
 
+    ui::set_reduce_motion(!platform::animations_enabled());
     Application::new().with_assets(ui::Assets).run(move |cx: &mut App| {
         let saved = settings.window.map(|[x, y, w, h]| Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) });
         let bounds = saved
