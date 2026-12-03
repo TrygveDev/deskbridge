@@ -1,7 +1,7 @@
 //! macbridge for macOS: streams this Mac's screen and sound to the macbridge app on a Windows
 //! PC over Tailscale, and takes the PC's keyboard and mouse.
 //!
-//!     macbridge-host [--bind IP:PORT] [--video-cursor]
+//!     macbridge-host [--bind IP:PORT] [--video-cursor] [--pc-keyboard norwegian|mac]
 //!
 //! It listens on this Mac's Tailscale address (so only your tailnet can reach it) and waits
 //! for the Windows app; it only captures while a viewer is connected.
@@ -19,6 +19,8 @@ mod cursor;
 mod encoder;
 #[cfg(target_os = "macos")]
 mod input;
+#[cfg(target_os = "macos")]
+mod layout;
 #[cfg(target_os = "macos")]
 mod sound;
 #[cfg(target_os = "macos")]
@@ -45,6 +47,7 @@ mod host {
     use crate::capture::{self, Capture, Display};
     use crate::encoder::Encoder;
     use crate::input::{self, Injector};
+    use crate::layout;
     use crate::sound::{self, Mute};
     use crate::vdisplay::VirtualDisplay;
     use crate::cursor;
@@ -105,7 +108,7 @@ mod host {
         display: Arc<Mutex<Option<(VirtualDisplay, Option<Mode>)>>>,
         /// Bumped by every start and stop; a lingering display goes only if nothing happened since.
         epoch: Arc<AtomicU64>,
-        input: Injector,
+        input: Arc<Injector>,
         /// Stream pixels per point on the display being streamed (for the pointer's size).
         cursor_scale: Arc<AtomicU32>,
         /// The PC draws the pointer (we send its shape); else it's in the video.
@@ -274,13 +277,24 @@ mod host {
         }
         let mut bind: Option<SocketAddr> = None;
         let mut video_cursor = false;
+        // The PC keyboard's layout (its symbols are typed as printed), or "mac" to send keys
+        // as they are, for a Mac input source that matches the PC keyboard.
+        let mut pc_keyboard = Some(&layout::NORWEGIAN);
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             match a.as_str() {
                 "--bind" => bind = args.next().and_then(|v| v.parse().ok()),
                 "--video-cursor" => video_cursor = true,
+                "--pc-keyboard" => match args.next().as_deref() {
+                    Some("mac") => pc_keyboard = None,
+                    Some(name) if layout::by_name(name).is_some() => pc_keyboard = layout::by_name(name),
+                    _ => {
+                        eprintln!("--pc-keyboard: norwegian or mac");
+                        std::process::exit(2);
+                    }
+                },
                 _ => {
-                    eprintln!("usage: macbridge-host [--bind IP:PORT] [--video-cursor]");
+                    eprintln!("usage: macbridge-host [--bind IP:PORT] [--video-cursor] [--pc-keyboard norwegian|mac]");
                     std::process::exit(2);
                 }
             }
@@ -318,12 +332,13 @@ mod host {
         eprintln!("macbridge host listening on {bind}; waiting for the PC");
         let cursor_scale = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let cursor_shapes = Arc::new(AtomicBool::new(shapes));
+        let injector = Arc::new(Injector::new(pc_keyboard));
         let host = Arc::new(Host {
             session: session.clone(),
             running: Mutex::new(None),
             display: Arc::new(Mutex::new(None)),
             epoch: Arc::new(AtomicU64::new(0)),
-            input: Injector::new(),
+            input: injector.clone(),
             cursor_scale: cursor_scale.clone(),
             cursor_shapes: cursor_shapes.clone(),
             mute: Mutex::new(None),
@@ -334,8 +349,21 @@ mod host {
         // and watches the pointer's shape.
         let mut last: Option<(cursor::Shape, u32)> = None;
         let mut last_poll = Instant::now();
+        let mut last_layout = Instant::now() - Duration::from_secs(1);
         loop {
             CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, 0.008, false);
+            // The Mac's keyboard layout, for typing the PC's symbols (the input source APIs
+            // only work on the main thread).
+            if let Some(pc) = pc_keyboard
+                && last_layout.elapsed() > Duration::from_millis(500)
+            {
+                last_layout = Instant::now();
+                let id = layout::current_id();
+                if id.is_some() && id != injector.mac_layout() {
+                    injector.set_mac_layout(layout::current(injector.keyboard_type()));
+                    eprintln!("keyboard: the PC's {} layout, typed on {}", pc.name, id.unwrap_or_default());
+                }
+            }
             if !cursor_shapes.load(Ordering::Relaxed) {
                 continue;
             }

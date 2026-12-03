@@ -5,8 +5,11 @@
 //! Positions come as fractions of the streamed picture and land on the display being streamed.
 //! Modifier state is tracked here and stamped on every event, so Cmd-click, Shift-drag and the
 //! like work; double-clicks are counted here too (macOS takes the count from the event).
+//!
+//! Keys that type characters go through the PC's layout (see layout.rs), so what's printed on
+//! the PC's keys is what the Mac types.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -17,6 +20,8 @@ use objc2_core_graphics::{
     CGScrollEventUnit,
 };
 use proto::InputEvent;
+
+use crate::layout::{self, MacLayout, Out, PcLayout};
 use proto::wire::{BUTTON_BACK, BUTTON_FORWARD, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT};
 
 /// Whether this process may post events; `ask` shows macOS's prompt (once).
@@ -74,8 +79,22 @@ fn key_flags(code: u16) -> u64 {
     }
 }
 
+/// What a key from the PC became on the Mac, for its repeats and release.
+#[derive(Clone, Copy)]
+enum Typed {
+    /// Another key, with these flags (Shift and Option as the Mac layout needs them).
+    Key(u16, u64),
+    /// A character the Mac's layout has no key for.
+    Text(char),
+}
+
 struct State {
     source: Option<CFRetained<CGEventSource>>,
+    /// The PC keyboard's layout, and the Mac's (read on the main thread; see `set_mac_layout`).
+    pc: Option<&'static PcLayout>,
+    mac: Option<MacLayout>,
+    /// Keys held that were sent as something else.
+    typed: HashMap<u16, Typed>,
     display: CGDirectDisplayID,
     pos: CGPoint,
     /// Buttons held (bit per wire button number).
@@ -95,20 +114,17 @@ pub struct Injector {
 unsafe impl Send for Injector {}
 unsafe impl Sync for Injector {}
 
-impl Default for Injector {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Injector {
-    pub fn new() -> Injector {
+    pub fn new(pc: Option<&'static PcLayout>) -> Injector {
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
         // Don't lock out the Mac's own trackpad for a moment after each event we post.
         CGEventSource::set_local_events_suppression_interval(source.as_deref(), 0.0);
         Injector {
             state: Mutex::new(State {
                 source,
+                pc,
+                mac: None,
+                typed: HashMap::new(),
                 display: objc2_core_graphics::CGMainDisplayID(),
                 pos: CGPoint { x: 0.0, y: 0.0 },
                 buttons: 0,
@@ -118,6 +134,21 @@ impl Injector {
                 scroll_rest: (0.0, 0.0),
             }),
         }
+    }
+
+    /// The keyboard type events are posted as (the Mac layout is read for it).
+    pub fn keyboard_type(&self) -> u32 {
+        CGEventSource::keyboard_type(self.state.lock().unwrap().source.as_deref())
+    }
+
+    /// The id of the Mac layout keys are translated to, if any.
+    pub fn mac_layout(&self) -> Option<String> {
+        self.state.lock().unwrap().mac.as_ref().map(|m| m.id.clone())
+    }
+
+    /// The Mac's keyboard layout changed (or was read for the first time).
+    pub fn set_mac_layout(&self, mac: Option<MacLayout>) {
+        self.state.lock().unwrap().mac = mac;
     }
 
     /// Input lands on this display from now on (the one being streamed).
@@ -203,6 +234,24 @@ impl State {
         } else if !self.keys.remove(&code) {
             return; // never pressed here: nothing to let go of
         }
+        if modifier_flags(code).is_none() {
+            let typed = if !down {
+                self.typed.remove(&code)
+            } else if repeat {
+                self.typed.get(&code).copied()
+            } else {
+                let t = self.translate(code);
+                match t {
+                    Some(t) => self.typed.insert(code, t),
+                    None => self.typed.remove(&code),
+                };
+                t
+            };
+            if let Some(t) = typed {
+                self.post_typed(t, down, repeat);
+                return;
+            }
+        }
         let Some(ev) = CGEvent::new_keyboard_event(self.source.as_deref(), code, down) else { return };
         if modifier_flags(code).is_some() {
             CGEvent::set_type(Some(&ev), CGEventType::FlagsChanged);
@@ -212,6 +261,59 @@ impl State {
             if repeat {
                 CGEvent::set_integer_value_field(Some(&ev), CGEventField::KeyboardEventAutorepeat, 1);
             }
+        }
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
+    }
+
+    /// What `code` should be on the Mac to type what the PC's layout would: None to send it
+    /// as it is (it types that anyway, or it's a shortcut).
+    fn translate(&self, code: u16) -> Option<Typed> {
+        let (pc, mac) = (self.pc?, self.mac.as_ref()?);
+        let held = |keys: &[u16]| keys.iter().any(|k| self.keys.contains(k));
+        // Shortcuts, and the Mac's own ⌥ characters, go by position.
+        if held(&[KVK_COMMAND, KVK_CONTROL, KVK_RIGHT_CONTROL, KVK_OPTION]) {
+            return None;
+        }
+        // AltGr is the right-hand ⌘ or ⌥, depending on how the PC app lays out the modifiers.
+        let altgr = held(&[KVK_RIGHT_COMMAND, KVK_RIGHT_OPTION]);
+        let shift = held(&[KVK_SHIFT, KVK_RIGHT_SHIFT]);
+        let out = pc.typed(code, shift, altgr, self.caps);
+        if out == Out::None {
+            return None;
+        }
+        match mac.find(out) {
+            Some((key, mods)) if key == code && !altgr && mods == if shift { layout::SHIFT } else { 0 } => None,
+            Some((key, mods)) => {
+                let mut flags = CGEventFlags::MaskNonCoalesced.0 | key_flags(key);
+                if mods & layout::SHIFT != 0 {
+                    flags |= modifier_flags(KVK_SHIFT).unwrap_or(0);
+                }
+                if mods & layout::OPTION != 0 {
+                    flags |= modifier_flags(KVK_OPTION).unwrap_or(0);
+                }
+                Some(Typed::Key(key, flags))
+            }
+            None => match out {
+                Out::Char(c) => Some(Typed::Text(c)),
+                _ => None,
+            },
+        }
+    }
+
+    fn post_typed(&self, typed: Typed, down: bool, repeat: bool) {
+        let (key, flags, text) = match typed {
+            Typed::Key(key, flags) => (key, flags, None),
+            Typed::Text(c) => (0, CGEventFlags::MaskNonCoalesced.0, Some(c)),
+        };
+        let Some(ev) = CGEvent::new_keyboard_event(self.source.as_deref(), key, down) else { return };
+        if let Some(c) = text {
+            let mut units = [0u16; 2];
+            let units = c.encode_utf16(&mut units);
+            unsafe { CGEvent::keyboard_set_unicode_string(Some(&ev), units.len() as _, units.as_ptr()) };
+        }
+        CGEvent::set_flags(Some(&ev), CGEventFlags(flags));
+        if repeat {
+            CGEvent::set_integer_value_field(Some(&ev), CGEventField::KeyboardEventAutorepeat, 1);
         }
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
     }

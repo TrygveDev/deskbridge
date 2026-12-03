@@ -22,7 +22,7 @@ You need a Mac (Apple silicon, macOS 13 or later) and a Windows 10/11 PC with a 
 3. The first time, macOS asks for two permissions for your terminal. Allow both, then run the host again:
    - **Screen Recording** (picture and sound): System Settings › Privacy & Security › Screen & System Audio Recording.
    - **Accessibility** (keyboard and mouse from the PC): System Settings › Privacy & Security › Accessibility.
-4. Set the Mac's keyboard layout (input source) to the same as the PC keyboard, for example Norwegian. Keys are sent by position, and the Mac turns them into characters.
+4. Keyboard: the host types what's printed on a Norwegian PC keyboard (Windows' layout, AltGr symbols included), whatever the Mac's input source; leave the Mac on Norwegian so letters like å ø æ match. Shortcuts with ⌘, ⌃ or ⌥ go by key position. For another PC layout, set the Mac's input source to match it and run the host with `--pc-keyboard mac` (keys are then sent by position only).
 
 It listens on the Mac's Tailscale address (port 47900), so only your own devices can reach it. It only captures while the PC is connected.
 
@@ -102,7 +102,7 @@ Measured on an RTX 5080 PC (test sender over loopback, 2560×1440 @ 120):
 - **No extended display, only mirroring:** the host prints why. macOS may have refused the virtual display.
 - **The pointer lags like the picture:** this macOS doesn't share the pointer's shape, so the Mac draws it into the video. `--video-cursor` forces this mode.
 - **No sound on the PC with "Mute the Mac's speakers" on:** turn that switch off (and please open an issue). Capture should take the sound before the mute, but that's unverified on macOS 27.
-- **Wrong characters:** set the Mac's input source to the PC keyboard's layout. On an ANSI (US) keyboard, the key left of 1 may come out swapped with the § key.
+- **Wrong characters:** the host assumes a Norwegian PC keyboard. With another one, set the Mac's input source to the PC keyboard's layout and run the host with `--pc-keyboard mac`. On an ANSI (US) keyboard, the key left of 1 may come out swapped with the § key.
 
 ## License
 
