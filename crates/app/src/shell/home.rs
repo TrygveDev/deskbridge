@@ -46,6 +46,13 @@ impl Home {
             (None, None, _) if self.settings.sharing => (ui::AMBER, "Starting…".into()),
             _ => (ui::MUTED, "Remote control is off".into()),
         };
+        // Ready, but the firewall would keep others out: not quite ready.
+        let walled = matches!(
+            self.firewall.lock().unwrap().state,
+            Some(crate::firewall::Firewall::Missing | crate::firewall::Firewall::Blocked)
+        );
+        let (dot, state) =
+            if dot == ui::GREEN && walled { (ui::AMBER, "Sharing is on, but the firewall may keep others out".to_string()) } else { (dot, state) };
         let linux = cfg!(target_os = "linux");
         let mut card = ui::card()
             .child(
@@ -70,7 +77,8 @@ impl Home {
                     .gap(px(8.))
                     .child(ui::dot(dot))
                     .child(ui::body(state).flex_1().min_w(px(0.))),
-            );
+            )
+            .children(self.firewall_notice(cx));
         if !linux {
             card = card
                 .child(div().h(px(1.)).bg(rgb(ui::LINE)))
@@ -336,4 +344,103 @@ fn menu_row(id: &'static str, icon: &'static str, text: &'static str) -> gpui::S
         .hover(|s| s.bg(rgba(0xffffff14)))
         .child(ui::icon(icon, 14.).text_color(rgb(ui::MUTED)))
         .child(text)
+}
+
+impl Home {
+    /// Checks Windows Firewall in the background (Windows, sharing on; not in demo mode).
+    pub(super) fn tap_firewall(self) -> Self {
+        self.check_firewall();
+        self
+    }
+
+    fn check_firewall(&self) {
+        if std::env::var("DESKBRIDGE_DEMO").as_deref() == Ok("firewall") {
+            self.firewall.lock().unwrap().state = Some(crate::firewall::Firewall::Missing);
+        }
+        if !cfg!(windows) || super::demo() {
+            return;
+        }
+        let fw = self.firewall.clone();
+        let watch = self.watch.clone();
+        std::thread::spawn(move || {
+            let state = crate::firewall::check();
+            fw.lock().unwrap().state = state;
+            watch.wake();
+        });
+    }
+
+    fn allow_firewall(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut fw = self.firewall.lock().unwrap();
+            if fw.busy {
+                return;
+            }
+            fw.busy = true;
+            fw.error = None;
+        }
+        let fw = self.firewall.clone();
+        let watch = self.watch.clone();
+        std::thread::spawn(move || {
+            let result = crate::firewall::allow();
+            let state = crate::firewall::check();
+            let mut f = fw.lock().unwrap();
+            f.busy = false;
+            f.error = result.err();
+            f.state = state;
+            drop(f);
+            watch.wake();
+        });
+        cx.notify();
+    }
+
+    /// Under the status line: Windows Firewall would keep others out, and the fix.
+    fn firewall_notice(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        use crate::firewall::Firewall;
+        use gpui::IntoElement;
+        if !self.settings.sharing {
+            return None;
+        }
+        let (state, busy, error) = {
+            let f = self.firewall.lock().unwrap();
+            (f.state, f.busy, f.error.clone())
+        };
+        let text = match state {
+            Some(Firewall::Missing) => "Windows Firewall may stop your devices from connecting.",
+            Some(Firewall::Blocked) => "Windows Firewall is blocking connections to Deskbridge.",
+            _ => return None,
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .p(px(12.))
+                .rounded(px(8.))
+                .bg(rgba(0xffb0201a))
+                .border_1()
+                .border_color(rgba(0xffb02040))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(ui::icon("warning", 14.).text_color(rgb(ui::AMBER)).mt(px(2.)))
+                        .child(ui::body(text).text_color(rgb(ui::TEXT)).flex_1().min_w(px(0.))),
+                )
+                .child(ui::body("One rule lets in Deskbridge from Tailscale addresses only. Windows asks for an administrator's OK."))
+                .children(error.map(|e| ui::body(e).text_color(rgb(ui::AMBER))))
+                .child(div().flex().child(if busy {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .h(px(34.))
+                        .child(ui::spinner("fw-spin", 14., ui::MUTED))
+                        .child(ui::body("Waiting for Windows…"))
+                        .into_any_element()
+                } else {
+                    self.control("fw-allow", ui::button("fw-allow", "Allow through firewall", false), cx, |this, _, cx| this.allow_firewall(cx))
+                        .into_any_element()
+                })),
+        )
+    }
 }

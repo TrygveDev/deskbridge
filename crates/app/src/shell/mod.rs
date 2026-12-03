@@ -110,6 +110,16 @@ struct Home {
     /// Updates from GitHub Releases, and when to look next.
     updater: Updater,
     next_check: Instant,
+    /// Windows Firewall and Deskbridge (Windows; checked in the background).
+    firewall: Arc<Mutex<FirewallState>>,
+}
+
+#[derive(Default)]
+struct FirewallState {
+    state: Option<crate::firewall::Firewall>,
+    /// Waiting for the administrator's OK.
+    busy: bool,
+    error: Option<String>,
 }
 
 impl Home {
@@ -604,7 +614,9 @@ pub fn run(minimized: bool, updated: bool) {
                         },
                         // The first look a few seconds in, once the window is up.
                         next_check: Instant::now() + Duration::from_secs(5),
+                        firewall: Default::default(),
                     }
+                    .tap_firewall()
                     .tap_updated(updated)
                 })
             })
