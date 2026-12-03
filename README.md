@@ -55,7 +55,7 @@ New to this, or no Tailscale yet? The [step-by-step guide](docs/GETTING-STARTED.
    | OS | Download | Notes |
    |---|---|---|
    | **Windows 10/11** | `Deskbridge-…-windows-x64-setup.exe` | SmartScreen may say "unknown publisher": **More info → Run anyway**. |
-   | **macOS 13+** | `Deskbridge-…-macos-universal.dmg` | Drag to Applications. The first time you share, allow **Screen Recording** and **Accessibility**. |
+   | **macOS 13+** | `Deskbridge-…-macos-universal.dmg` | Drag to Applications. The app isn't notarized by Apple, so the first time, open it, then click **Open Anyway** in **System Settings → Privacy & Security** (macOS 14 and older: Control-click → **Open**). The first time you share, allow **Screen Recording** and **Accessibility**. |
    | **Ubuntu / Debian** | `deskbridge_…_amd64.deb` | `sudo apt install ./deskbridge_…_amd64.deb` |
 
 2. **Open Deskbridge** and click **Set up this computer**. If Tailscale isn't there, click **Install Tailscale**: Deskbridge downloads and installs it, then opens Tailscale's sign-in. Sign in with Google, Microsoft, Apple or GitHub, using **the same account on every computer**. On a Mac, the welcome steps also ask for the two permissions sharing needs.

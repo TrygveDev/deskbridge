@@ -82,14 +82,14 @@ impl Watcher {
                 let class = WNDCLASSW {
                     lpfnWndProc: Some(wndproc),
                     hInstance: module.into(),
-                    lpszClassName: w!("macbridge-clipboard"),
+                    lpszClassName: w!("deskbridge-clipboard"),
                     ..Default::default()
                 };
                 // Fails harmlessly if a watcher before this one registered it.
                 RegisterClassW(&class);
                 let Ok(hwnd) = CreateWindowExW(
                     WINDOW_EX_STYLE(0),
-                    w!("macbridge-clipboard"),
+                    w!("deskbridge-clipboard"),
                     w!(""),
                     WINDOW_STYLE(0),
                     0,

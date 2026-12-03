@@ -22,7 +22,7 @@ Open [the download page](https://github.com/TrygveDev/deskbridge/releases/latest
 | Your computer | Click this file | Then |
 |---|---|---|
 | **Windows** | the one ending in `windows-x64-setup.exe` | Open it. If Windows says "Windows protected your PC", click **More info**, then **Run anyway**. Click **Install**. |
-| **Mac** | the one ending in `macos-universal.dmg` | Open it and drag **Deskbridge** onto **Applications**. Open Deskbridge from Applications. |
+| **Mac** | the one ending in `macos-universal.dmg` | Open it and drag **Deskbridge** onto **Applications**. Open Deskbridge from Applications. The Mac says it can't check Deskbridge: click **Done**, open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to Deskbridge, then confirm. (On macOS 14 or older: Control-click Deskbridge in Applications and choose **Open**.) You only do this once. |
 | **Ubuntu** | the one ending in `amd64.deb` | Double-click it. Ubuntu's software installer opens; click **Install**. If it won't, open **Terminal** and type `sudo apt install ~/Downloads/deskbridge_*.deb`, then your password. |
 
 Deskbridge opens and shows a welcome page. Click **Set up this computer**.

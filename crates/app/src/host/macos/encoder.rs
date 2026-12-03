@@ -235,7 +235,7 @@ impl Feeder {
         let feed = Arc::new(Feed { next: Mutex::new((None, false)), wake: Condvar::new() });
         let f = feed.clone();
         let thread = std::thread::Builder::new()
-            .name("macbridge-encode".into())
+            .name("deskbridge-encode".into())
             .spawn(move || {
                 loop {
                     let frame = {

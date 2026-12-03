@@ -88,7 +88,7 @@ enum Msg {
     On,
 }
 
-/// `macbridge-host --awdl-guard`: run by `Awdl::start`. Reads "off" and "on" lines until the
+/// `deskbridge --awdl-guard`: run by `Awdl::start`. Reads "off" and "on" lines until the
 /// host goes, then puts AWDL back.
 pub fn guard_main() -> i32 {
     // Outlive the host: Ctrl-C in the terminal and `kill` reach both of us, and AWDL must be
@@ -156,7 +156,7 @@ pub fn guard_main() -> i32 {
                 eprintln!(
                     "couldn't switch AWDL off (it makes the Wi-Fi stutter while streaming); allow it once with:\n  \
                      echo \"$USER ALL=(root) NOPASSWD: /sbin/ifconfig awdl0 down, /sbin/ifconfig awdl0 up\" \
-                     | sudo tee /etc/sudoers.d/macbridge-awdl && sudo chmod 440 /etc/sudoers.d/macbridge-awdl"
+                     | sudo tee /etc/sudoers.d/deskbridge-awdl && sudo chmod 440 /etc/sudoers.d/deskbridge-awdl"
                 );
             }
         } else if want_off {

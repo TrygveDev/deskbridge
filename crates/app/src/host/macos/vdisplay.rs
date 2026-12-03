@@ -92,7 +92,7 @@ impl VirtualDisplay {
     pub fn create() -> Result<VirtualDisplay, String> {
         let descriptor_class = class(c"CGVirtualDisplayDescriptor")?;
         let display_class = class(c"CGVirtualDisplay")?;
-        let queue = DispatchQueue::new("macbridge.display", DispatchQueueAttr::SERIAL);
+        let queue = DispatchQueue::new("deskbridge.display", DispatchQueueAttr::SERIAL);
         unsafe {
             let desc = owned(msg(descriptor_class as *const _ as Id, sel!(new)), "display descriptor")?;
             let d = Retained::as_ptr(&desc) as Id;
@@ -102,7 +102,7 @@ impl VirtualDisplay {
             } else if responds(d, sel!(setQueue:)) {
                 msg_obj::<()>(d, sel!(setQueue:), q);
             }
-            let name = NSString::from_str("macbridge");
+            let name = NSString::from_str("Deskbridge");
             msg_obj::<()>(d, sel!(setName:), Retained::as_ptr(&name).cast());
             set_u64(d, sel!(setMaxPixelsWide:), MAX_PIXELS.0);
             set_u64(d, sel!(setMaxPixelsHigh:), MAX_PIXELS.1);
@@ -229,11 +229,11 @@ fn settled(screen: CGDirectDisplayID, vd: CGDirectDisplayID, how: Arrangement) -
     false
 }
 
-/// `macbridge-host --arrange HOW SCREEN DISPLAY`: run by `arrange`.
+/// `deskbridge --arrange HOW SCREEN DISPLAY`: run by `arrange`.
 pub fn arrange_main(args: &[String]) -> i32 {
     let n: Vec<u32> = args.iter().filter_map(|a| a.parse().ok()).collect();
     let (&[_, screen, vd], Some(how)) = (&n[..], n.first().and_then(|&h| Arrangement::from_u8(h as u8))) else {
-        eprintln!("usage: macbridge-host --arrange HOW SCREEN DISPLAY");
+        eprintln!("usage: deskbridge --arrange HOW SCREEN DISPLAY");
         return 2;
     };
     match configure(screen, vd, how) {
@@ -288,12 +288,12 @@ fn settle_elsewhere(id: CGDirectDisplayID, width: u32, pixels: u32, hz: u32) -> 
     }
 }
 
-/// `macbridge-host --pick-mode ID WIDTH PIXELS HZ`: run by `settle_elsewhere`. The exit code
+/// `deskbridge --pick-mode ID WIDTH PIXELS HZ`: run by `settle_elsewhere`. The exit code
 /// says whether the display got there; why not goes to stderr.
 pub fn pick_mode_main(args: &[String]) -> i32 {
     let n: Vec<u32> = args.iter().filter_map(|a| a.parse().ok()).collect();
     let [id, width, pixels, hz] = n[..] else {
-        eprintln!("usage: macbridge-host --pick-mode ID WIDTH PIXELS HZ");
+        eprintln!("usage: deskbridge --pick-mode ID WIDTH PIXELS HZ");
         return 2;
     };
     match settle(id, width as usize, pixels as usize, hz as f64) {

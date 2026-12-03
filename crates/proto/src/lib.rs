@@ -1,4 +1,4 @@
-//! The macbridge protocol, shared by the Mac host, the Windows client and the test sender.
+//! The Deskbridge protocol, shared by the hosts, the viewers and the test sender.
 //!
 //! Everything runs over plain UDP inside Tailscale, which already encrypts and authenticates
 //! it; this layer is about latency: frames split into datagrams with parity, no retransmits,

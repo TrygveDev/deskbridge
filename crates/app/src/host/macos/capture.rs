@@ -188,8 +188,8 @@ pub fn start(
 
         let stream = SCStream::initWithFilter_configuration_delegate(SCStream::alloc(), &filter, &config, None);
         let output = StreamOutput::new(on_frame, on_audio);
-        let queue = DispatchQueue::new("macbridge.capture", DispatchQueueAttr::SERIAL);
-        let audio_queue = DispatchQueue::new("macbridge.audio", DispatchQueueAttr::SERIAL);
+        let queue = DispatchQueue::new("deskbridge.capture", DispatchQueueAttr::SERIAL);
+        let audio_queue = DispatchQueue::new("deskbridge.audio", DispatchQueueAttr::SERIAL);
         stream
             .addStreamOutput_type_sampleHandlerQueue_error(
                 ProtocolObject::from_ref(&*output),
