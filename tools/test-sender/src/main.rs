@@ -2,6 +2,7 @@
 //! (a moving test pattern by default), so the Windows client can be tested on this PC alone.
 //!
 //!     test-sender [--bind 0.0.0.0:47900] [--source testsrc|desktop] [--loss PERCENT] [--bottleneck MBPS:QUEUE_KB]
+//!                 [--clipboard FILE]   (sends FILE's text to the PC's clipboard 2 s after it connects)
 //!
 //! Then run the client against 127.0.0.1 (or this PC's Tailscale name from another machine).
 //! ffmpeg can't be asked for a keyframe, so it makes one every half second instead.
@@ -145,6 +146,16 @@ impl HostHandler for Sender {
         eprintln!("sound: enabled {enabled}, mute the Mac {mute_mac}");
         self.audio.store(enabled, Ordering::Relaxed);
     }
+
+    fn clipboard(&self, text: String) {
+        let head: String = text.chars().take(60).collect();
+        eprintln!("clipboard from the PC: {} bytes, fnv {:016x}, starts {head:?}", text.len(), fnv(text.as_bytes()));
+    }
+}
+
+/// FNV-1a, to tell whole texts apart in the log.
+fn fnv(b: &[u8]) -> u64 {
+    b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x100_0000_01b3))
 }
 
 /// A plain arrow, 20 x 28, black with a white outline, tip at the hot spot.
@@ -195,6 +206,7 @@ fn main() {
     let mut source = Source::TestPattern;
     let mut loss = 0.0f32;
     let mut bottleneck: Option<(f64, f64)> = None;
+    let mut clipboard: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -206,6 +218,10 @@ fn main() {
                 }
             }
             "--loss" => loss = args.next().and_then(|v| v.parse().ok()).expect("--loss PERCENT"),
+            "--clipboard" => {
+                let path = args.next().expect("--clipboard FILE");
+                clipboard = Some(std::fs::read_to_string(&path).expect("read --clipboard FILE"));
+            }
             // A narrow link with a small queue, as the Mac's Wi-Fi uplink can be: 80:48.
             "--bottleneck" => {
                 let v = args.next().unwrap_or_default();
@@ -220,6 +236,17 @@ fn main() {
     }
     let session = HostSession::bind(bind, clock).expect("bind");
     session.simulate_loss(loss);
+    if let Some(text) = clipboard {
+        let s = session.clone();
+        std::thread::spawn(move || {
+            while !s.streaming() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            eprintln!("clipboard to the PC: {} bytes, fnv {:016x}", text.len(), fnv(text.as_bytes()));
+            s.send_clipboard(&text);
+        });
+    }
     if let Some((mbps, kb)) = bottleneck {
         session.simulate_bottleneck(mbps, kb);
         eprintln!("video through a {mbps} Mbps link with a {kb} KB queue");

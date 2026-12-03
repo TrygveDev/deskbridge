@@ -26,6 +26,8 @@ pub enum Command {
     SetHost(String),
     /// Sound here, and the Mac's speakers muted meanwhile.
     SetAudio { enabled: bool, mute_mac: bool },
+    /// Text copied on this PC, for the Mac's clipboard.
+    Clipboard(String),
 }
 
 #[derive(Clone)]
@@ -135,6 +137,8 @@ fn apply_offline(c: Command, target: &mut Target) {
             target.audio = enabled;
             target.mute_mac = mute_mac;
         }
+        // Not connected: only what's copied while connected goes across.
+        Command::Clipboard(_) => {}
     }
 }
 
@@ -173,6 +177,7 @@ fn session(shared: &Shared, client: &mut Client, target: &mut Target, jobs: &Sen
                     let _ = jobs.send(Job::Frame(f));
                 }
                 ClientEvent::Cursor(img) => crate::winutil::set_mac_cursor(img),
+                ClientEvent::Clipboard(text) => crate::clipboard::set_text(text),
                 ClientEvent::Audio(pcm) => {
                     if target.audio {
                         shared.jitter.lock().unwrap().push(&pcm);
@@ -195,6 +200,7 @@ fn session(shared: &Shared, client: &mut Client, target: &mut Target, jobs: &Sen
                     target.arrangement = a;
                     client.set_arrangement(a);
                 }
+                Ok(Command::Clipboard(text)) => client.send_clipboard(&text),
                 Ok(Command::SetBitrate(k)) => {
                     target.bitrate_kbps = k;
                     client.set_bitrate(k);

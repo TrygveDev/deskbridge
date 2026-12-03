@@ -26,6 +26,8 @@ pub struct Settings {
     /// Play the Mac's sound here, and mute the Mac's own speakers meanwhile.
     pub audio: bool,
     pub mute_mac: bool,
+    /// Text copied on either side pastes on the other.
+    pub clipboard: bool,
 }
 
 impl Default for Settings {
@@ -42,6 +44,7 @@ impl Default for Settings {
             mac_keys: true,
             audio: true,
             mute_mac: true,
+            clipboard: true,
         }
     }
 }

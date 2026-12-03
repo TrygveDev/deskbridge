@@ -13,6 +13,8 @@ fn main() {
 #[cfg(windows)]
 mod audio;
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
 mod decoder;
 #[cfg(windows)]
 mod input;
@@ -464,6 +466,17 @@ mod app {
                     },
                 )))
                 .child(ui::rule())
+                .child(ui::header("CLIPBOARD"))
+                .child(ui::switch("clipboard", "Share the clipboard", self.settings.clipboard).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.settings.clipboard = !this.settings.clipboard;
+                        crate::clipboard::set_enabled(this.settings.clipboard);
+                        this.settings.save();
+                        cx.notify();
+                    },
+                )))
+                .child(ui::note("Text copied on one side pastes on the other, while connected. Passwords stay put."))
+                .child(ui::rule())
                 .child(ui::header("SHORTCUTS"))
                 .child(ui::note("Ctrl+Alt+Shift+F fullscreen · +M these controls · +S stats. Rest the pointer on the bottom edge for the controls."))
         }
@@ -816,6 +829,7 @@ mod app {
             },
             jobs,
         );
+        crate::clipboard::start(commands.clone(), settings.clipboard);
         let start_fullscreen = args.fullscreen || settings.start_fullscreen;
 
         Application::new().run(move |cx: &mut App| {
