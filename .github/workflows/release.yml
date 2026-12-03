@@ -1,0 +1,293 @@
+# Builds Deskbridge's installers for Windows, macOS and Linux, and publishes them as a GitHub
+# Release. See docs/RELEASING.md.
+#
+#   push a tag v1.2.3            build, then publish the release v1.2.3 (pre-release if the tag has a "-")
+#   Run workflow (Actions tab)   build only, files under the run's artifacts; tick "publish" to
+#                                also release them as v<version from Cargo.toml>
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish a GitHub Release (tag v<version>) from this run"
+        type: boolean
+        default: false
+  # Lets another workflow run this one (e.g. to test it from a branch, since GitHub only offers
+  # "Run workflow" for workflows on the default branch).
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      numeric: ${{ steps.v.outputs.numeric }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: v
+        name: Read the version from Cargo.toml
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "deskbridge") | .version')
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="$GITHUB_REF_NAME"
+            if [[ "$tag" != "v$version" ]]; then
+              echo "::error::Tag $tag does not match the version in Cargo.toml ($version). Bump it, or tag v$version."
+              exit 1
+            fi
+          else
+            tag="v$version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "numeric=${version%%-*}" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Deskbridge $version (release tag $tag)"
+
+  windows:
+    name: Windows
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      NUMERIC: ${{ needs.version.outputs.numeric }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable, 2026-11-15
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release
+      - name: Build
+        run: cargo build --release --locked -p deskbridge
+      - name: Check the icon and version info are embedded
+        shell: pwsh
+        run: |
+          $info = (Get-Item target\release\deskbridge.exe).VersionInfo
+          $info | Format-List ProductName, FileDescription, ProductVersion, FileVersion, OriginalFilename, LegalCopyright
+          if ($info.ProductName -ne 'Deskbridge' -or $info.ProductVersion -ne $env:VERSION) {
+            throw "deskbridge.exe has no (or the wrong) version info"
+          }
+          # Icon group 1 (RT_GROUP_ICON = 14) is the one Explorer shows and gpui loads.
+          Add-Type -Namespace W -Name R -MemberDefinition @'
+          [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryExW(string f, IntPtr h, uint flags);
+          [DllImport("kernel32.dll")] public static extern IntPtr FindResourceW(IntPtr m, IntPtr name, IntPtr type);
+          '@
+          $m = [W.R]::LoadLibraryExW((Resolve-Path target\release\deskbridge.exe).Path, [IntPtr]::Zero, 2)
+          if ([W.R]::FindResourceW($m, [IntPtr]1, [IntPtr]14) -eq [IntPtr]::Zero) { throw "deskbridge.exe has no icon" }
+          "Icon: embedded"
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $stage = "target\zip\Deskbridge"
+          New-Item -ItemType Directory -Force $stage, dist | Out-Null
+          Copy-Item target\release\deskbridge.exe $stage
+          Copy-Item LICENSE "$stage\LICENSE.txt"
+          Copy-Item README.md $stage
+          Compress-Archive -Path $stage -DestinationPath "dist\Deskbridge-$env:VERSION-windows-x64.zip" -Force
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc /Qp "/DAppVersion=$env:VERSION" "/DAppVersionNumeric=$env:NUMERIC" `
+            "/DSourceExe=$PWD\target\release\deskbridge.exe" "/DOutputDir=$PWD\dist" `
+            packaging\windows\deskbridge.iss
+          if ($LASTEXITCODE) { throw "ISCC failed ($LASTEXITCODE)" }
+      - name: Test the installer (install, check, uninstall)
+        shell: pwsh
+        run: |
+          $setup = "dist\Deskbridge-$env:VERSION-windows-x64-setup.exe"
+          $app = "$env:ProgramFiles\Deskbridge"
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS="desktopicon,startup"', '/LOG=install.log'
+          if ($p.ExitCode) { Get-Content install.log; throw "setup exited with $($p.ExitCode)" }
+          Get-ChildItem $app | Format-Table Name, Length
+          $checks = @{
+            'deskbridge.exe'     = Test-Path "$app\deskbridge.exe"
+            'uninstaller'        = Test-Path "$app\unins000.exe"
+            'Start menu link'    = Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Deskbridge.lnk"
+            'desktop link'       = Test-Path "$env:PUBLIC\Desktop\Deskbridge.lnk"
+            'start with Windows' = [bool](Get-ItemProperty $run -Name Deskbridge -ErrorAction SilentlyContinue)
+          }
+          $checks | Format-Table -AutoSize
+          if ($checks.Values -contains $false) { Get-Content install.log; throw "installation is incomplete" }
+          (Get-ItemProperty $run).Deskbridge
+          Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+            Where-Object DisplayName -eq 'Deskbridge' | Format-List DisplayName, DisplayVersion, Publisher, InstallLocation
+          # Upgrade in place (same version): must not leave a second uninstall entry.
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if ($p.ExitCode) { throw "re-install exited with $($p.ExitCode)" }
+          $entries = @(Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Deskbridge')
+          if ($entries.Count -ne 1) { throw "expected one uninstall entry, found $($entries.Count)" }
+          # Uninstall. The uninstaller hands off to a copy of itself, so wait for the files to go.
+          Start-Process "$app\unins000.exe" -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          for ($i = 0; $i -lt 60 -and (Test-Path "$app\deskbridge.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path "$app\deskbridge.exe") { throw "uninstall left deskbridge.exe behind" }
+          if (Get-ItemProperty $run -Name Deskbridge -ErrorAction SilentlyContinue) { throw "uninstall left the Run value behind" }
+          if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Deskbridge.lnk") { throw "uninstall left the Start menu link behind" }
+          "Install, upgrade and uninstall: OK"
+      - name: Files
+        shell: pwsh
+        run: Get-ChildItem dist | Format-Table Name, Length
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deskbridge-windows
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS
+    needs: version
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable, 2026-11-15
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release
+      - name: Build, bundle, sign, notarize, disk image
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: packaging/macos/build-dmg.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deskbridge-macos
+          path: dist/*
+          if-no-files-found: error
+
+  linux:
+    name: Linux
+    needs: version
+    # The oldest Ubuntu runner, so the binary runs on older glibc too.
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable, 2026-11-15
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang dpkg-dev libasound2-dev libfontconfig-dev libfreetype-dev \
+            libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev
+      - name: Build
+        run: cargo build --release --locked -p deskbridge
+      - name: Linked libraries
+        run: |
+          ldd target/release/deskbridge
+          objdump -T target/release/deskbridge | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | sed 's/^/Newest glibc symbol: /'
+      - name: Package (.deb, .tar.gz)
+        run: packaging/linux/build-deb.sh target/release/deskbridge
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deskbridge-linux
+          path: dist/*
+          if-no-files-found: error
+
+  linux-install-test:
+    name: Linux install test (${{ matrix.os }})
+    needs: [version, linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deskbridge-linux
+          path: dist
+      - name: Install the .deb with apt (resolves Depends)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./dist/deskbridge_*_amd64.deb
+          dpkg -s deskbridge | grep -E '^(Status|Version|Depends|Recommends):'
+          ldd /usr/bin/deskbridge | tee ldd.txt
+          if grep -q 'not found' ldd.txt; then echo "::error::missing libraries"; exit 1; fi
+          test -f /usr/share/applications/deskbridge.desktop
+          test -f /usr/share/icons/hicolor/256x256/apps/deskbridge.png
+          sudo apt-get install -y --no-install-recommends desktop-file-utils >/dev/null
+          desktop-file-validate /usr/share/applications/deskbridge.desktop
+          sudo apt-get remove -y deskbridge
+          test ! -e /usr/bin/deskbridge
+
+  release:
+    name: Checksums and release
+    needs: [version, windows, macos, linux, linux-install-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: deskbridge-*
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -l
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS.txt
+      - name: Publish the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          flags=(--title "Deskbridge ${TAG#v}" --generate-notes)
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            flags+=(--verify-tag)
+          else
+            flags+=(--target "$GITHUB_SHA") # creates the tag at this commit
+          fi
+          if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" dist/* "${flags[@]}"

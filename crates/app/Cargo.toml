@@ -10,6 +10,10 @@ description = "Deskbridge: use your other computers from this one, over Tailscal
 name = "deskbridge"
 path = "src/main.rs"
 
+[build-dependencies]
+# Windows icon and version info (build.rs does nothing on other targets).
+winresource = { version = "0.1.34", default-features = false }
+
 [dependencies]
 proto.workspace = true
 anyhow.workspace = true

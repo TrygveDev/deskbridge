@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Deskbridge
+GenericName=Remote Desktop
+Comment=Use your other computers from this one, over Tailscale
+Exec=deskbridge
+Icon=deskbridge
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=remote;desktop;screen;share;tailscale;vnc;
+StartupWMClass=deskbridge
