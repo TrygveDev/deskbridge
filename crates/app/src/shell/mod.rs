@@ -7,16 +7,18 @@ mod home;
 mod onboarding;
 mod prompts;
 
+use std::collections::HashMap;
 use std::process::{Child, Command};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Application, Bounds, ClipboardItem, Context, IntoElement, Menu, MenuItem, ParentElement, Render,
-    Styled, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, actions, div,
-    px, rgb, size,
+    App, AppContext, Application, Bounds, ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    Menu, MenuItem, ParentElement, Render, Stateful, StatefulInteractiveElement, Styled, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, actions, div, px, rgb, size,
 };
 use proto::Os;
 
@@ -100,9 +102,55 @@ struct Home {
     autostart: bool,
     /// The last move went back (pages slide in from the side you're moving toward).
     back: bool,
+    /// Keyboard focus: the window's own, and one per control the keyboard can reach.
+    root_focus: FocusHandle,
+    focus: HashMap<String, FocusHandle>,
 }
 
 impl Home {
+    /// A control the keyboard can reach: Tab to it (a ring shows), Enter or Space presses it,
+    /// as a click does. `key` names it, so it keeps its focus across redraws.
+    fn control(
+        &mut self,
+        key: impl Into<String>,
+        el: Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<gpui::Div> {
+        let handle = self.focus.entry(key.into()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
+        let action = Rc::new(action);
+        let by_key = action.clone();
+        el.track_focus(&handle)
+            .focus(|s| s.border_color(rgb(ui::FOCUS)))
+            .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                    by_key(this, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+    }
+
+    /// Keys for the whole window: Tab and Shift+Tab move between controls, Escape steps back
+    /// (closes the menu, goes back a step or to the home page), Enter continues a welcome step.
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match e.keystroke.key.as_str() {
+            "tab" if e.keystroke.modifiers.shift => window.focus_prev(),
+            "tab" => window.focus_next(),
+            "escape" if self.menu_open => {
+                self.menu_open = false;
+                cx.notify();
+            }
+            "escape" => match self.page {
+                Page::Onboarding(_) => self.prev_step(cx),
+                Page::Help | Page::About => self.go(Page::Home, cx),
+                Page::Home => {}
+            },
+            "enter" if matches!(self.page, Page::Onboarding(_)) => self.continue_step(cx),
+            _ => {}
+        }
+    }
+
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         self.back = false;
         self.page = page;
@@ -382,6 +430,9 @@ impl Render for Home {
             ))
         });
         div()
+            .id("home-root")
+            .track_focus(&self.root_focus)
+            .on_key_down(cx.listener(Self::on_key))
             .relative()
             .size_full()
             .flex()
@@ -523,6 +574,12 @@ pub fn run(minimized: bool) {
                         toasts: 0,
                         autostart: crate::autostart::enabled(),
                         back: false,
+                        root_focus: {
+                            let h = cx.focus_handle();
+                            window.focus(&h);
+                            h
+                        },
+                        focus: HashMap::new(),
                     }
                 })
             })

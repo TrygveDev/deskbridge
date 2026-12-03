@@ -3,7 +3,7 @@
 //! and whether this computer can be shared.
 
 use gpui::prelude::FluentBuilder;
-use gpui::{Context, FontWeight, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px, rgb, rgba};
+use gpui::{Context, FontWeight, IntoElement, ParentElement, Styled, div, px, rgb, rgba};
 
 use super::{Home, Step, os_icon, os_label};
 use crate::tailscale::{self, State as Ts};
@@ -13,6 +13,14 @@ const LINUX_INSTALL: &str = "curl -fsSL https://tailscale.com/install.sh | sh";
 const LINUX_UP: &str = "sudo tailscale up --operator=$USER";
 
 impl Home {
+    /// Enter on a welcome step: on, if this step is done.
+    pub(super) fn continue_step(&mut self, cx: &mut Context<Self>) {
+        let done = !matches!(self.page, super::Page::Onboarding(Step::Tailscale)) || matches!(self.ts, Ts::Running(_));
+        if done {
+            self.next_step(cx);
+        }
+    }
+
     pub(super) fn render_onboarding(&mut self, step: Step, cx: &mut Context<Self>) -> gpui::Div {
         let steps = Step::all();
         let index = steps.iter().position(|s| *s == step).unwrap_or(0);
@@ -55,19 +63,18 @@ impl Home {
                                 .flex()
                                 .gap(px(8.))
                                 .when(index > 0, |d| {
-                                    d.child(ui::button("back", "Back", false).on_click(cx.listener(|this, _, _, cx| this.prev_step(cx))))
+                                    d.child(self.control("back", ui::button("back", "Back", false), cx, |this, _, cx| this.prev_step(cx)))
                                 })
                                 .when(step == Step::Tailscale && !can_continue, |d| {
-                                    d.child(ui::button("skip", "Skip for now", false).on_click(cx.listener(|this, _, _, cx| this.next_step(cx))))
+                                    d.child(self.control("skip", ui::button("skip", "Skip for now", false), cx, |this, _, cx| this.next_step(cx)))
                                 })
                                 .child(
-                                    ui::button("next", next_label, true)
-                                        .when(!can_continue, |d| d.opacity(0.35))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    self.control("next", ui::button("next", next_label, true)
+                                        .when(!can_continue, |d| d.opacity(0.35)), cx, move |this, _, cx| {
                                             if can_continue {
                                                 this.next_step(cx)
                                             }
-                                        })),
+                                        }),
                                 ),
                         ),
                 ),
@@ -103,7 +110,7 @@ impl Home {
             )
     }
 
-    fn step_tailscale(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn step_tailscale(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let installing = self.installing.is_some();
         let status: gpui::AnyElement = match &self.ts {
             Ts::Running(s) => div()
@@ -158,7 +165,7 @@ impl Home {
     }
 
     /// What to do next about Tailscale, for this OS.
-    fn tailscale_actions(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn tailscale_actions(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let row = || div().flex().flex_wrap().gap(px(8.));
         match &self.ts {
             Ts::Running(_) => None,
@@ -170,18 +177,18 @@ impl Home {
                     .child(ui::body("Run these in a terminal, then come back:"))
                     .child(self.copyable("cmd-install", LINUX_INSTALL, cx))
                     .child(self.copyable("cmd-up", LINUX_UP, cx))
-                    .child(row().child(ui::button("ts-dl", "Other ways to install", false).on_click(cx.listener(|_, _, _, cx| cx.open_url(tailscale::download_url()))))),
+                    .child(row().child(self.control("ts-dl", ui::button("ts-dl", "Other ways to install", false), cx, |_, _, cx| cx.open_url(tailscale::download_url())))),
             ),
             Ts::NotInstalled => {
                 let mut r = row();
                 if cfg!(target_os = "macos") {
                     r = r
-                        .child(ui::button("ts-store", "Get it from the App Store", true).on_click(cx.listener(|_, _, _, cx| cx.open_url(tailscale::APP_STORE))))
-                        .child(ui::button("ts-dl", "Download", false).on_click(cx.listener(|_, _, _, cx| cx.open_url(tailscale::download_url()))));
+                        .child(self.control("ts-store", ui::button("ts-store", "Get it from the App Store", true), cx, |_, _, cx| cx.open_url(tailscale::APP_STORE)))
+                        .child(self.control("ts-dl", ui::button("ts-dl", "Download", false), cx, |_, _, cx| cx.open_url(tailscale::download_url())));
                 } else if self.installing.is_none() {
                     r = r
-                        .child(ui::button("ts-install", "Install Tailscale", true).on_click(cx.listener(|this, _, _, cx| this.install_tailscale(cx))))
-                        .child(ui::button("ts-dl", "Download instead", false).on_click(cx.listener(|_, _, _, cx| cx.open_url(tailscale::download_url()))));
+                        .child(self.control("ts-install", ui::button("ts-install", "Install Tailscale", true), cx, |this, _, cx| this.install_tailscale(cx)))
+                        .child(self.control("ts-dl", ui::button("ts-dl", "Download instead", false), cx, |_, _, cx| cx.open_url(tailscale::download_url())));
                 }
                 Some(r)
             }
@@ -193,7 +200,7 @@ impl Home {
                     .child(ui::body("Start its service:"))
                     .child(self.copyable("cmd-start", "sudo systemctl enable --now tailscaled", cx)),
             ),
-            Ts::Stopped => Some(row().child(ui::button("ts-open", "Open Tailscale", true).on_click(cx.listener(|_, _, _, _| tailscale::open_app())))),
+            Ts::Stopped => Some(row().child(self.control("ts-open", ui::button("ts-open", "Open Tailscale", true), cx, |_, _, _| tailscale::open_app()))),
             Ts::NeedsLogin { .. } if cfg!(target_os = "linux") => Some(
                 div()
                     .flex()
@@ -202,17 +209,17 @@ impl Home {
                     .child(ui::body("Sign in from a terminal (this also lets Deskbridge manage Tailscale without sudo):"))
                     .child(self.copyable("cmd-up", LINUX_UP, cx)),
             ),
-            Ts::NeedsLogin { .. } => Some(row().child(ui::button("ts-login", "Sign in", true).on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))))),
+            Ts::NeedsLogin { .. } => Some(row().child(self.control("ts-login", ui::button("ts-login", "Sign in", true), cx, |this, _, cx| this.sign_in(cx)))),
         }
     }
 
-    fn copyable(&self, id: &'static str, text: &'static str, cx: &mut Context<Self>) -> gpui::Div {
+    fn copyable(&mut self, id: &'static str, text: &'static str, cx: &mut Context<Self>) -> gpui::Div {
         div().flex().gap(px(8.)).child(ui::command(text).flex_1()).child(
-            ui::button(id, "Copy", false).on_click(cx.listener(move |this, _, _, cx| this.copy(text, cx))),
+            self.control(id, ui::button(id, "Copy", false), cx, move |this, _, cx| this.copy(text, cx)),
         )
     }
 
-    fn step_computers(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn step_computers(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let computers: Vec<tailscale::Peer> = match &self.ts {
             Ts::Running(s) => s.peers.iter().filter(|p| p.is_computer()).cloned().collect(),
             _ => Vec::new(),
@@ -275,14 +282,14 @@ impl Home {
                                 .child(ui::subtitle("Get Deskbridge on another computer"))
                                 .child(ui::body("Windows, macOS and Ubuntu, from the releases page.")),
                         )
-                        .child(ui::button("copy-link", "Copy link", false).on_click(cx.listener(move |this, _, _, cx| this.copy(&link, cx)))),
+                        .child(self.control("copy-link", ui::button("copy-link", "Copy link", false), cx, move |this, _, cx| this.copy(&link, cx))),
                 ),
             )
     }
 
-    fn step_permissions(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn step_permissions(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let (screen, access) = self.permissions;
-        let row = |id: &'static str, name: &'static str, what: &'static str, ok: bool, url: &'static str| {
+        let mut row = |id: &'static str, name: &'static str, what: &'static str, ok: bool, url: &'static str| {
             div()
                 .flex()
                 .items_center()
@@ -290,11 +297,11 @@ impl Home {
                 .child(if ok { ui::tile("check", ui::GREEN) } else { ui::tile("lock", ui::AMBER) })
                 .child(div().flex().flex_col().flex_1().min_w(px(0.)).child(ui::subtitle(name)).child(ui::body(what)))
                 .when(!ok, |d| {
-                    d.child(ui::button(id, "Allow…", true).on_click(cx.listener(move |_, _, _, cx| {
+                    d.child(self.control(id, ui::button(id, "Allow…", true), cx, move |_, _, cx| {
                         #[cfg(target_os = "macos")]
                         crate::host::macos::request_permissions();
                         cx.open_url(url);
-                    })))
+                    }))
                 })
         };
         div()
@@ -327,7 +334,7 @@ impl Home {
             .child(ui::body("In System Settings, switch Deskbridge on in the list. macOS may ask you to reopen Deskbridge after allowing Screen Recording."))
     }
 
-    fn step_sharing(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn step_sharing(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let linux = cfg!(target_os = "linux");
         div()
             .flex()
@@ -346,21 +353,19 @@ impl Home {
                         .child(ui::setting_row(
                             "Allow remote control",
                             Some("Others on your tailnet can ask to connect.".into()),
-                            ui::toggle("share-toggle", self.settings.sharing)
-                                .on_click(cx.listener(|this, _, _, cx| this.set_sharing(!this.settings.sharing, cx))),
+                            self.control("share-toggle", ui::toggle("share-toggle", self.settings.sharing), cx, |this, _, cx| this.set_sharing(!this.settings.sharing, cx)),
                         ))
                         .child(div().h(px(1.)).bg(rgb(ui::LINE)))
                         .child(ui::setting_row(
                             "Open Deskbridge when I sign in",
                             Some("So this computer can be reached whenever it's on.".into()),
-                            ui::toggle("autostart", self.autostart).on_click(cx.listener(|this, _, _, cx| this.set_autostart(!this.autostart, cx))),
+                            self.control("autostart", ui::toggle("autostart", self.autostart), cx, |this, _, cx| this.set_autostart(!this.autostart, cx)),
                         ))
                         .child(div().h(px(1.)).bg(rgb(ui::LINE)))
                         .child(ui::setting_row(
                             "Let my own devices in without asking",
                             Some("Devices signed in to your Tailscale account. Others are always asked.".into()),
-                            ui::toggle("trust-own", self.settings.trust_own_devices)
-                                .on_click(cx.listener(|this, _, _, cx| this.set_trust_own(!this.settings.trust_own_devices, cx))),
+                            self.control("trust-own", ui::toggle("trust-own", self.settings.trust_own_devices), cx, |this, _, cx| this.set_trust_own(!this.settings.trust_own_devices, cx)),
                         )),
                 )
             })

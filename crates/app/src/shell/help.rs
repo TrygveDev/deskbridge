@@ -64,7 +64,7 @@ fn keys(rows: &[(&'static str, &'static str)]) -> gpui::Div {
 }
 
 impl Home {
-    pub(super) fn render_help(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn render_help(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let repo = super::REPO;
         div().id("help-page").size_full().overflow_y_scroll().p(px(28.)).child(
             ui::appear(
@@ -124,10 +124,10 @@ impl Home {
                             .flex()
                             .gap(px(8.))
                             .pt(px(22.))
-                            .child(ui::button("help-web", "Open the website", false).on_click(cx.listener(move |_, _, _, cx| cx.open_url(repo))))
-                            .child(ui::button("help-issue", "Report a problem", false).on_click(cx.listener(move |_, _, _, cx| {
+                            .child(self.control("help-web", ui::button("help-web", "Open the website", false), cx, move |_, _, cx| cx.open_url(repo)))
+                            .child(self.control("help-issue", ui::button("help-issue", "Report a problem", false), cx, move |_, _, cx| {
                                 cx.open_url(&format!("{repo}/issues/new/choose"))
-                            }))),
+                            })),
                     ),
             ),
         )

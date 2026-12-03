@@ -74,22 +74,21 @@ impl Home {
                 .child(ui::setting_row(
                     "Allow remote control",
                     Some("You're asked before anyone connects.".into()),
-                    ui::toggle("share", self.settings.sharing).on_click(cx.listener(|this, _, _, cx| this.set_sharing(!this.settings.sharing, cx))),
+                    self.control("share", ui::toggle("share", self.settings.sharing), cx, |this, _, cx| this.set_sharing(!this.settings.sharing, cx)),
                 ))
                 .child(ui::setting_row(
                     "Open when I sign in",
                     Some("So this computer is ready whenever you need it.".into()),
-                    ui::toggle("autostart", self.autostart).on_click(cx.listener(|this, _, _, cx| this.set_autostart(!this.autostart, cx))),
+                    self.control("autostart", ui::toggle("autostart", self.autostart), cx, |this, _, cx| this.set_autostart(!this.autostart, cx)),
                 ))
                 .child(ui::setting_row(
                     "Let my own devices in",
                     Some("Without asking, when signed in to your Tailscale account.".into()),
-                    ui::toggle("trust-own", self.settings.trust_own_devices)
-                        .on_click(cx.listener(|this, _, _, cx| this.set_trust_own(!this.settings.trust_own_devices, cx))),
+                    self.control("trust-own", ui::toggle("trust-own", self.settings.trust_own_devices), cx, |this, _, cx| this.set_trust_own(!this.settings.trust_own_devices, cx)),
                 ));
         }
         if viewing.is_some() {
-            card = card.child(ui::button("kick", "Disconnect", false).on_click(cx.listener(|this, _, _, cx| this.disconnect_viewer(cx))));
+            card = card.child(self.control("kick", ui::button("kick", "Disconnect", false), cx, |this, _, cx| this.disconnect_viewer(cx)));
         }
         #[cfg(target_os = "macos")]
         {
@@ -102,7 +101,7 @@ impl Home {
                         .gap(px(8.))
                         .child(ui::icon("warning", 14.).text_color(rgb(ui::AMBER)))
                         .child(ui::body("macOS permissions are missing.").flex_1())
-                        .child(ui::button("fix-perms", "Fix", false).on_click(cx.listener(|this, _, _, cx| this.go(Page::Onboarding(Step::Permissions), cx)))),
+                        .child(self.control("fix-perms", ui::button("fix-perms", "Fix", false), cx, |this, _, cx| this.go(Page::Onboarding(Step::Permissions), cx))),
                 );
             }
         }
@@ -129,14 +128,13 @@ impl Home {
                             .when(!t.user.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(rgb(ui::MUTED)).child(t.user.clone()))),
                     )
                     .child(
-                        div()
+                        self.control(format!("untrust-{}", i), div()
                             .id(("untrust", i))
                             .cursor_pointer()
                             .p(px(5.))
                             .rounded(px(5.))
                             .hover(|s| s.bg(rgba(0xffffff1a)))
-                            .child(ui::icon("close", 13.).text_color(rgb(ui::MUTED)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.untrust(id.clone(), cx))),
+                            .child(ui::icon("close", 13.).text_color(rgb(ui::MUTED))).border_1().border_color(gpui::transparent_black()), cx, move |this, _, cx| this.untrust(id.clone(), cx)),
                     ),
             );
         }
@@ -168,14 +166,14 @@ impl Home {
                 ui::card()
                     .child(ui::subtitle("Tailscale isn't connected"))
                     .child(ui::body("Deskbridge finds your computers through Tailscale."))
-                    .child(div().flex().child(ui::button("setup-ts", "Set up Tailscale", true).on_click(cx.listener(|this, _, _, cx| this.go(Page::Onboarding(Step::Tailscale), cx))))),
+                    .child(div().flex().child(self.control("setup-ts", ui::button("setup-ts", "Set up Tailscale", true), cx, |this, _, cx| this.go(Page::Onboarding(Step::Tailscale), cx)))),
             );
         } else if peers.iter().all(|p| !p.is_computer()) {
             list = list.child(
                 ui::card()
                     .child(ui::subtitle("No other computers yet"))
                     .child(ui::body("Install Tailscale and Deskbridge on another computer and sign in with the same account. It shows up here."))
-                    .child(div().flex().child(ui::button("how", "Show me how", false).on_click(cx.listener(|this, _, _, cx| this.go(Page::Onboarding(Step::Computers), cx))))),
+                    .child(div().flex().child(self.control("how", ui::button("how", "Show me how", false), cx, |this, _, cx| this.go(Page::Onboarding(Step::Computers), cx)))),
             );
         }
         let computers: Vec<Peer> = peers.into_iter().filter(|p| p.is_computer()).collect();
@@ -215,14 +213,14 @@ impl Home {
                 .child(ui::badge(if online { "Online" } else { "Offline" }, if online { ui::GREEN } else { ui::MUTED }))
                 .when(online, |d| {
                     let (host, name) = (host.clone(), name.clone());
-                    d.child(ui::button(("connect", i), "Connect", false).on_click(cx.listener(move |this, _, _, cx| this.connect(host.clone(), name.clone(), cx))))
+                    d.child(self.control(format!("connect-{}", i), ui::button(("connect", i), "Connect", false), cx, move |this, _, cx| this.connect(host.clone(), name.clone(), cx)))
                 });
             list = list.child(ui::appear(("device-in", i), i as u64 * 60, row));
         }
         div().id("devices-col").flex().flex_col().flex_1().min_h(px(0.)).child(header).child(list)
     }
 
-    pub(super) fn render_about(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn render_about(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let repo = super::REPO;
         div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.)).child(ui::logo(88.)).child(
             ui::appear(
@@ -240,18 +238,18 @@ impl Home {
                         div()
                             .flex()
                             .gap(px(8.))
-                            .child(ui::button("about-site", "Website", false).on_click(cx.listener(move |_, _, _, cx| cx.open_url(repo))))
-                            .child(ui::button("about-updates", "Check for updates", false).on_click(cx.listener(move |_, _, _, cx| {
+                            .child(self.control("about-site", ui::button("about-site", "Website", false), cx, move |_, _, cx| cx.open_url(repo)))
+                            .child(self.control("about-updates", ui::button("about-updates", "Check for updates", false), cx, move |_, _, cx| {
                                 cx.open_url(&format!("{repo}/releases/latest"))
-                            })))
-                            .child(ui::button("about-back", "Back", true).on_click(cx.listener(|this, _, _, cx| this.go(Page::Home, cx)))),
+                            }))
+                            .child(self.control("about-back", ui::button("about-back", "Back", true), cx, |this, _, cx| this.go(Page::Home, cx))),
                     )
                     .child(div().text_size(px(11.)).text_color(rgba(0xffffff4d)).child("MIT licensed · Not affiliated with Tailscale Inc.")),
             ),
         )
     }
 
-    pub(super) fn top_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn top_bar(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let account = match &self.ts {
             Ts::Running(s) => s.user.clone(),
             _ => "Tailscale not connected".into(),
@@ -266,7 +264,7 @@ impl Home {
             .px(px(16.))
             .border_b_1()
             .border_color(rgb(ui::LINE))
-            .when(back, |d| d.child(ui::icon_button("back-home", "chevron-left").on_click(cx.listener(|this, _, _, cx| this.go(Page::Home, cx)))))
+            .when(back, |d| d.child(self.control("back-home", ui::icon_button("back-home", "chevron-left"), cx, |this, _, cx| this.go(Page::Home, cx))))
             .child(ui::logo(24.))
             .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(ui::TEXT)).child("Deskbridge"))
             .child(div().flex_1())
@@ -282,15 +280,15 @@ impl Home {
                     .child(ui::icon("user", 13.).text_color(rgb(ui::MUTED)))
                     .child(div().text_size(px(12.)).text_color(rgb(ui::MUTED)).child(account)),
             )
-            .child(ui::icon_button("help-button", "info").on_click(cx.listener(|this, _, _, cx| this.go(Page::Help, cx))))
+            .child(self.control("help-button", ui::icon_button("help-button", "info"), cx, |this, _, cx| this.go(Page::Help, cx)))
             .child(
                 div()
                     .id("menu")
                     .relative()
-                    .child(ui::icon_button("menu-button", "menu").on_click(cx.listener(|this, _, _, cx| {
+                    .child(self.control("menu-button", ui::icon_button("menu-button", "menu"), cx, |this, _, cx| {
                         this.menu_open = !this.menu_open;
                         cx.notify();
-                    })))
+                    }))
                     .when(self.menu_open, |d| {
                         d.child(ui::drop_in(
                             "menu-panel",
@@ -306,12 +304,12 @@ impl Home {
                                 .border_color(rgb(ui::LINE))
                                 .flex()
                                 .flex_col()
-                                .child(menu_row("m-help", "info", "Help & shortcuts").on_click(cx.listener(|this, _, _, cx| this.go(Page::Help, cx))))
-                                .child(menu_row("m-ts", "link", "Tailscale setup").on_click(cx.listener(|this, _, _, cx| this.go(Page::Onboarding(Step::Tailscale), cx))))
-                                .child(menu_row("m-welcome", "refresh", "Show the welcome again").on_click(cx.listener(|this, _, _, cx| this.go(Page::Onboarding(Step::Welcome), cx))))
-                                .child(menu_row("m-about", "info", "About Deskbridge").on_click(cx.listener(|this, _, _, cx| this.go(Page::About, cx))))
+                                .child(self.control("m-help", menu_row("m-help", "info", "Help & shortcuts"), cx, |this, _, cx| this.go(Page::Help, cx)))
+                                .child(self.control("m-ts", menu_row("m-ts", "link", "Tailscale setup"), cx, |this, _, cx| this.go(Page::Onboarding(Step::Tailscale), cx)))
+                                .child(self.control("m-welcome", menu_row("m-welcome", "refresh", "Show the welcome again"), cx, |this, _, cx| this.go(Page::Onboarding(Step::Welcome), cx)))
+                                .child(self.control("m-about", menu_row("m-about", "info", "About Deskbridge"), cx, |this, _, cx| this.go(Page::About, cx)))
                                 .child(div().h(px(1.)).my(px(4.)).bg(rgb(ui::LINE)))
-                                .child(menu_row("m-quit", "power", "Quit Deskbridge").on_click(cx.listener(|_, _, _, cx| cx.quit()))),
+                                .child(self.control("m-quit", menu_row("m-quit", "power", "Quit Deskbridge"), cx, |_, _, cx| cx.quit())),
                         ))
                     }),
             )

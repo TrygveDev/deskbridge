@@ -226,6 +226,8 @@ pub const CARD: u32 = 0x181b21;
 pub const LINE: u32 = 0x262a33;
 pub const TEXT: u32 = 0xeef0f4;
 pub const MUTED: u32 = 0x9aa1ad;
+/// The keyboard focus ring.
+pub const FOCUS: u32 = 0x8fb4ff;
 
 /// A rounded card on the page.
 pub fn card() -> Div {
@@ -259,6 +261,9 @@ pub fn button(id: impl Into<ElementId>, text: impl Into<SharedString>, primary: 
         .cursor_pointer()
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
+        // A border on every button, so the focus ring (a border colour) doesn't shift layout.
+        .border_1()
+        .border_color(gpui::transparent_black())
         // Feedback on the press itself, not the release.
         .when(primary, |d| {
             d.bg(rgb(ACCENT)).text_color(rgb(0xffffff)).hover(|s| s.bg(rgb(0x3d7ef0))).active(|s| s.bg(rgb(0x2560c9)))
@@ -329,8 +334,10 @@ pub fn toggle(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .flex_none()
         .cursor_pointer()
         .rounded_full()
+        .border_1()
+        .border_color(gpui::transparent_black())
         .bg(if on { rgb(ACCENT) } else { rgba(0xffffff2e) })
-        .child(div().absolute().top(px(3.)).left(px(if on { 17. } else { 3. })).size(px(14.)).rounded_full().bg(rgb(0xffffff)))
+        .child(div().absolute().top(px(2.)).left(px(if on { 16. } else { 2. })).size(px(14.)).rounded_full().bg(rgb(0xffffff)))
 }
 
 pub fn dot(color: u32) -> Div {
