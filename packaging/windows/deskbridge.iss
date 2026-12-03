@@ -98,6 +98,7 @@ OutputBaseFilename=Deskbridge-{#AppVersion}-windows-x64-setup
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
+SetupAppTitle=Install Deskbridge
 SetupWindowTitle=Install %1
 PrivilegesRequiredOverrideTitle=Install Deskbridge
 PrivilegesRequiredOverrideInstruction=Who will use Deskbridge on this computer?
@@ -136,7 +137,7 @@ TailscaleDownloadTitle=Downloading Tailscale
 TailscaleDownloadDesc=Deskbridge connects your computers through Tailscale.
 TailscaleInstalling=Installing Tailscale...
 TailscaleLater=Deskbridge will offer to install it again when it opens.
-TailscaleDownloadFailed=Tailscale couldn't be downloaded (%1).
+TailscaleDownloadFailed=Tailscale couldn't be downloaded. Check that this computer is online.
 TailscaleCancelled=Tailscale wasn't installed.
 TailscaleFailed=Tailscale's installer stopped (code %1).
 
@@ -241,7 +242,7 @@ begin
     except
       Log('Tailscale download failed: ' + GetExceptionMessage);
       if not DownloadPage.AbortedByUser then
-        SuppressibleMsgBox(FmtMessage(CustomMessage('TailscaleDownloadFailed'), [GetExceptionMessage]) + #13#10#13#10 +
+        SuppressibleMsgBox(CustomMessage('TailscaleDownloadFailed') + #13#10#13#10 +
           CustomMessage('TailscaleLater'), mbInformation, MB_OK, IDOK);
     end;
   finally
