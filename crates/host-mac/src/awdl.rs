@@ -5,6 +5,11 @@
 //! ~0.45 s and the PC lost about 2.5 frames a second at only 13 Mbps; with it down, pings stayed
 //! under 10 ms and the PC lost nothing at 120 fps.
 //!
+//! macOS brings AWDL up again when something asks for it (opening AirDrop does, within a
+//! second or two), and doesn't take it down again by itself. So when it comes back up during a
+//! stream, the guard lets it be, for AirDrop, Universal Control and the like, and takes it down
+//! again once it has carried no traffic for a minute.
+//!
 //! Switching it needs root: `sudo -n /sbin/ifconfig awdl0 down|up`, allowed without a password
 //! by a sudoers rule (see the README). A guard process does it, this program again with
 //! --awdl-guard, told by the host over a pipe. When the host exits, however it exits, the pipe
@@ -14,9 +19,12 @@ use std::io::{BufRead, Write};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const IFCONFIG: &str = "/sbin/ifconfig";
+
+/// How long AWDL stays up without traffic after macOS brought it back for something.
+const IDLE: Duration = Duration::from_secs(60);
 
 /// The host's end: tells the guard when the PC is streaming.
 pub struct Awdl {
@@ -49,6 +57,17 @@ fn up() -> bool {
         .arg("awdl0")
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().next().is_some_and(|l| l.contains("<UP")))
+}
+
+/// Packets the Mac has sent on AWDL: they move while AirDrop is open or sends, Universal
+/// Control works... Not the ones in: Apple devices nearby announce themselves on AWDL all
+/// the time, used or not.
+fn packets() -> Option<u64> {
+    let out = Command::new("/usr/sbin/netstat").args(["-I", "awdl0", "-b"]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    // Name Mtu Network Address Ipkts Ierrs Ibytes Opkts ...: the link line comes first.
+    let f: Vec<&str> = text.lines().nth(1)?.split_whitespace().collect();
+    f.get(7)?.parse().ok()
 }
 
 fn set(up: bool) -> bool {
@@ -92,6 +111,8 @@ pub fn guard_main() -> i32 {
     // Whether AWDL is down because of us (so it's ours to put back).
     let mut ours = false;
     let mut warned = false;
+    // macOS brought AWDL back for something: since when it last carried traffic, and how much.
+    let mut lent: Option<(Instant, Option<u64>)> = None;
     loop {
         match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(Msg::Off) => want_off = true,
@@ -106,7 +127,25 @@ pub fn guard_main() -> i32 {
             }
         }
         // Checked again every 2 s: macOS brings AWDL back up when something asks for it.
-        if want_off && up() {
+        if want_off && up() && ours {
+            let now = Instant::now();
+            let count = packets();
+            match &mut lent {
+                None => {
+                    eprintln!("AWDL on: macOS asked for it (AirDrop, Universal Control...); off again after a minute unused");
+                    lent = Some((now, count));
+                }
+                Some((since, last)) => {
+                    if count != *last {
+                        *since = now;
+                        *last = count;
+                    } else if now.duration_since(*since) > IDLE && set(false) {
+                        eprintln!("AWDL off again, unused for a minute");
+                        lent = None;
+                    }
+                }
+            }
+        } else if want_off && up() {
             if set(false) {
                 if !ours {
                     eprintln!("AWDL off while streaming, for a steady Wi-Fi link (AirDrop, Handoff and Universal Control pause)");
@@ -120,7 +159,11 @@ pub fn guard_main() -> i32 {
                      | sudo tee /etc/sudoers.d/macbridge-awdl && sudo chmod 440 /etc/sudoers.d/macbridge-awdl"
                 );
             }
+        } else if want_off {
+            // Down (by us, or macOS let it go).
+            lent = None;
         } else if !want_off && ours {
+            lent = None;
             if !up() && set(true) {
                 eprintln!("AWDL back on (AirDrop, Handoff and Universal Control)");
             }
