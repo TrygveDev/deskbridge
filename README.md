@@ -5,7 +5,7 @@
 # Deskbridge
 
 **Use your other computers from this one: their screen, with your keyboard, mouse and sound.**
-<br>Mac, Windows and Linux, any way round. Private by design, over your own [Tailscale](https://tailscale.com) network. Built for low latency.
+<br>Share a Windows PC or a Mac; connect from Windows, macOS or Linux. Over your own [Tailscale](https://tailscale.com) network, with no Deskbridge server in between.
 
 [![CI](https://github.com/TrygveDev/deskbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/TrygveDev/deskbridge/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/TrygveDev/deskbridge?include_prereleases&label=release)](https://github.com/TrygveDev/deskbridge/releases/latest)
@@ -45,7 +45,7 @@ Remote-desktop apps either send your screen through someone else's servers, or m
   - Adaptive pacing keeps big frames from overflowing slow uplinks.
   - On a Mac, AirDrop's radio is paused while streaming.
 
-## Getting started
+## Setting up
 
 1. **Install Tailscale** on both computers and sign in with the same account: [tailscale.com/download](https://tailscale.com/download). It's free for personal use.
 2. **Install Deskbridge** on both from the [latest release](https://github.com/TrygveDev/deskbridge/releases/latest):

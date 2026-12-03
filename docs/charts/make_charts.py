@@ -68,7 +68,7 @@ def chart(name, title, subtitle, series, y_max, y_label, x_label, y_ticks, width
 
 
 def bars(name, title, subtitle, rows, width=760):
-    """`rows`: (label, before, after, unit, better) — better is 'lower' or 'higher'."""
+    """`rows`: (label, before, after, unit, better); better is 'lower' or 'higher'."""
     left, top, row_h = 210, 74, 46
     height = top + row_h * len(rows) + 24
     pw = width - left - 90
