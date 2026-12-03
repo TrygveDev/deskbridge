@@ -3071,6 +3071,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "latency-probe"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

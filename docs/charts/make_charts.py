@@ -2,7 +2,12 @@
 second). No dependencies: plain SVG, readable on GitHub's light and dark themes.
 
     python docs/charts/make_charts.py
+
+If docs/charts/data/ holds CSVs from `latency-probe watch --csv` (one per app, named after
+it: deskbridge.csv, parsec.csv, ...), it also draws latency-comparison.svg from them. See
+docs/LATENCY.md.
 """
+import csv
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent
@@ -136,6 +141,63 @@ def table(name, title, subtitle, cols, rows, width=980):
     (OUT / name).write_text("\n".join(parts), encoding="utf-8")
 
 
+def percentile(sorted_values, p):
+    """Nearest-rank percentile, as latency-probe prints it."""
+    import math
+    k = min(max(math.ceil(p * len(sorted_values)), 1), len(sorted_values))
+    return sorted_values[k - 1]
+
+
+def read_latencies(path):
+    with open(path, newline="", encoding="utf-8") as f:
+        return sorted(float(row["latency_ms"]) for row in csv.DictReader(f) if row.get("latency_ms"))
+
+
+def comparison(data_dir=OUT / "data", out_dir=OUT, name="latency-comparison.svg", width=760):
+    """One row per CSV in `data_dir` (app = file name): a box from p25 to p75, a tick at the
+    median, a whisker from the minimum to p95, and the numbers. Sorted by median. Draws
+    nothing (and returns None) when there are no CSVs: no data is made up."""
+    files = sorted(Path(data_dir).glob("*.csv"))
+    apps = []
+    for f in files:
+        v = read_latencies(f)
+        if v:
+            apps.append((f.stem, v))
+    if not apps:
+        return None
+    apps.sort(key=lambda a: percentile(a[1], 0.5))
+    left, right, top, row_h = 190, 30, 92, 44
+    height = top + row_h * len(apps) + 52
+    pw = width - left - right
+    x_max = max(percentile(v, 0.95) for _, v in apps)
+    step = next(s for s in (1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000) if x_max / s <= 8)
+    x_max = step * (int(x_max / step) + 1)
+    x = lambda v: left + pw * min(v, x_max) / x_max
+    parts = [
+        f"<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='{height}' viewBox='0 0 {width} {height}' {FONT}>",
+        f"<rect x='0.5' y='0.5' width='{width-1}' height='{height-1}' rx='14' fill='#ffffff' stroke='#e3e6ec'/>",
+        f"<text x='24' y='32' font-size='17' font-weight='600' fill='#111827'>Glass-to-glass latency by app</text>",
+        f"<text x='24' y='52' font-size='12.5' fill='#5b6472'>Time code on the remote screen, read off the viewer's. Box p25–p75, tick median, line min–p95.</text>",
+    ]
+    for t in range(0, int(x_max) + 1, step):
+        parts.append(f"<line x1='{x(t):.1f}' x2='{x(t):.1f}' y1='{top-10}' y2='{top + row_h*len(apps) - 8}' stroke='#eef0f4'/>")
+        parts.append(f"<text x='{x(t):.1f}' y='{top + row_h*len(apps) + 8}' font-size='11' text-anchor='middle' fill='#8a93a3'>{t:g}</text>")
+    parts.append(f"<text x='{left + pw/2}' y='{height-14}' font-size='11.5' text-anchor='middle' fill='#5b6472'>milliseconds (lower is better)</text>")
+    for i, (app, v) in enumerate(apps):
+        y0 = top + i * row_h
+        lo, p25, med, p75, p95 = v[0], percentile(v, 0.25), percentile(v, 0.5), percentile(v, 0.75), percentile(v, 0.95)
+        colour = BLUE if app.lower() == "deskbridge" else GREY
+        parts.append(f"<text x='24' y='{y0+12}' font-size='13' fill='#111827'>{app}</text>")
+        parts.append(f"<text x='24' y='{y0+28}' font-size='11' fill='#5b6472'>median {med:.1f} · p95 {p95:.1f} ms · n={len(v)}</text>")
+        parts.append(f"<line x1='{x(lo):.1f}' x2='{x(p95):.1f}' y1='{y0+10}' y2='{y0+10}' stroke='{colour}' stroke-width='2'/>")
+        parts.append(f"<rect x='{x(p25):.1f}' y='{y0}' width='{max(x(p75)-x(p25), 2):.1f}' height='20' rx='4' fill='{colour}' fill-opacity='0.35' stroke='{colour}'/>")
+        parts.append(f"<line x1='{x(med):.1f}' x2='{x(med):.1f}' y1='{y0-3}' y2='{y0+23}' stroke='{colour}' stroke-width='3'/>")
+    parts.append("</svg>")
+    path = Path(out_dir) / name
+    path.write_text("\n".join(parts), encoding="utf-8")
+    return path
+
+
 def main():
     table(
         "comparison.svg",
@@ -178,6 +240,8 @@ def main():
          ("Worst latency", max(r[2] for r in AWDL_ON), max(r[2] for r in AWDL_OFF), "ms", "lower"),
          ("Frames lost", sum(r[3] for r in AWDL_ON), sum(r[3] for r in AWDL_OFF), "", "lower")],
     )
+    if comparison() is None:
+        print("no CSVs in docs/charts/data/: skipped latency-comparison.svg")
     print("wrote", ", ".join(p.name for p in sorted(OUT.glob("*.svg"))))
 
 

@@ -295,7 +295,8 @@ fn pacing_spreads_a_burst() {
     // 92 datagrams past the burst, at 200 Mbps: 4.4 ms.
     let took = start.elapsed();
     assert!(took >= Duration::from_micros(4000), "{took:?}");
-    assert!(took < Duration::from_millis(40), "{took:?}");
+    // Generous: shared CI machines oversleep (a macOS runner once took 70 ms).
+    assert!(took < Duration::from_millis(250), "{took:?}");
 }
 
 #[cfg(test)]

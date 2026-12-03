@@ -93,6 +93,7 @@ When the network can't keep up with a burst (a big keyframe on a slow uplink), s
 </div>
 
 Each chart is drawn from the viewer's `--stats-log` output by [`docs/charts/make_charts.py`](docs/charts/make_charts.py).
+To compare Deskbridge with other remote-desktop apps, measured the same way from pixels, see [Measuring latency](docs/LATENCY.md).
 
 ## Compared with other remote-desktop tools
 
