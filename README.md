@@ -1,122 +1,145 @@
-# macbridge
+<div align="center">
 
-Your Mac on your PC's monitor, as if it were docked. The Mac gets a virtual display at your monitor's size (mirrored on its own screen, or beside it), streamed over Tailscale (Wi-Fi) to a borderless window or fullscreen on Windows. The PC's keyboard and mouse drive the Mac, and the Mac's sound plays in the PC's headset, all with as little delay as possible. See [PLAN.md](PLAN.md) for the design and the phases.
+<img src="packaging/linux/deskbridge-256.png" width="112" alt="Deskbridge icon">
 
-**Status: MVP.** Video, keyboard and mouse, sound, and the virtual display are built. The Windows app is tested end to end with the test sender; the Mac side compiles but hasn't been run on a real Mac yet, so expect rough edges there.
+# Deskbridge
 
-## Run it
+**Use your other computers from this one: their screen, with your keyboard, mouse and sound.**
+<br>Mac, Windows and Linux, any way round. Private by design, over your own [Tailscale](https://tailscale.com) network. Built for low latency.
 
-You need a Mac (Apple silicon, macOS 13 or later) and a Windows 10/11 PC with a GPU that decodes HEVC. Both need Rust (`rustup`), and Tailscale on and signed in to the same tailnet.
+[![CI](https://github.com/TrygveDev/deskbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/TrygveDev/deskbridge/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/TrygveDev/deskbridge?include_prereleases&label=release)](https://github.com/TrygveDev/deskbridge/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-555)
 
-### On the Mac
+[**Download**](https://github.com/TrygveDev/deskbridge/releases/latest) · [How it works](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
 
-1. Install Rust: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
-2. Get the code and build and run the host:
+<img src="docs/images/home.png" width="860" alt="Deskbridge's home window: this computer's sharing settings on the left, the computers on your tailnet on the right">
 
-   ```sh
-   git clone https://github.com/TrygveDev/macbridge
-   cd macbridge
-   cargo run --release -p host-mac
-   ```
+</div>
 
-3. The first time, macOS asks for two permissions for your terminal. Allow both, then run the host again:
-   - **Screen Recording** (picture and sound): System Settings › Privacy & Security › Screen & System Audio Recording.
-   - **Accessibility** (keyboard and mouse from the PC): System Settings › Privacy & Security › Accessibility.
-4. Keyboard: the host types what's printed on a Norwegian PC keyboard (Windows' layout, AltGr symbols included), whatever the Mac's input source; leave the Mac on Norwegian so letters like å ø æ match. Shortcuts with ⌘, ⌃ or ⌥ go by key position. For another PC layout, set the Mac's input source to match it and run the host with `--pc-keyboard mac` (keys are then sent by position only).
-5. Wi-Fi: while the PC is connected, the host switches off AWDL, the Wi-Fi link behind AirDrop, Handoff, Universal Control and Sidecar, and switches it back on when the PC leaves or the host exits. If you use one of those while connected (open AirDrop, say), macOS switches AWDL back on and the host lets it be, until it has sent nothing for a minute; the picture may stutter meanwhile. With AWDL on, the Mac's Wi-Fi leaves the network's channel about twice a second, and the PC loses frames and stutters. Switching it needs root, so allow exactly that once:
+## Why Deskbridge
 
-   ```sh
-   echo "$USER ALL=(root) NOPASSWD: /sbin/ifconfig awdl0 down, /sbin/ifconfig awdl0 up" | sudo tee /etc/sudoers.d/macbridge-awdl && sudo chmod 440 /etc/sudoers.d/macbridge-awdl
-   ```
+Remote-desktop apps either send your screen through someone else's servers, or make you set up ports, passwords and pairing codes. Deskbridge does neither. It runs over Tailscale, the private network you may already use between your devices:
+- **No accounts, no codes, no servers.** Install it on two computers that are on the same tailnet, and they find each other.
+- **Feels local.** Hardware video encoding and decoding, a direct peer-to-peer connection, and your own pointer drawn by your OS (in the other computer's shape), so moving the mouse never waits for the network. Typically **under 10 ms** from the other computer's screen to yours on a good Wi-Fi network ([measurements](#performance)).
+- **You're in control.** Nobody connects without your OK. Tailscale tells you exactly which device and whose it is, and a banner shows while someone is viewing.
 
-   `--keep-awdl` leaves AWDL alone. To undo the rule: `sudo rm /etc/sudoers.d/macbridge-awdl`.
+<div align="center">
+<img src="docs/images/viewer.png" width="860" alt="A viewer window showing another computer's screen, with the controls pill and the stats overlay">
+</div>
 
-It listens on the Mac's Tailscale address (port 47900), so only your own devices can reach it. It only captures while the PC is connected.
+## Features
 
-When the PC connects, macOS gets a new display, "macbridge", beside the built-in one. Drag it where you want it, or make it the main display, in System Settings › Displays; macOS remembers this. The display goes away 15 seconds after the PC disconnects.
+- **Any OS to any OS:** Windows, macOS and Linux can all connect to other computers. Windows PCs and Macs can be shared too (Linux sharing is coming).
+- **Picture:** H.264 or HEVC, up to 4K and 240 Hz. Change the resolution live from the viewer.
+  - A Mac can make a **virtual display at your monitor's size**, mirrored on its own screen or beside it.
+- **Sound:** the other computer's sound plays here with a few milliseconds of buffering. Optionally its own speakers are muted.
+- **Keyboard and mouse:** keys go by position, so the other computer's layout applies.
+  - On Windows, ⊞, Alt+Tab and the like go to the other computer.
+  - Between a Mac and a PC, ⌘ and Ctrl sit where you'd expect.
+- **Clipboard:** copy on one, paste on the other, both ways. Passwords that password managers mark as private stay put.
+- **Window or fullscreen,** a window that keeps the picture's shape, and controls that stay out of the way until you point at the bottom edge.
+- **Built for Wi-Fi:**
+  - Forward error correction repairs lost packets without waiting.
+  - Adaptive pacing keeps big frames from overflowing slow uplinks.
+  - On a Mac, AirDrop's radio is paused while streaming.
 
-### On the PC
+## Getting started
 
-```sh
-cargo run --release -p client-win
-```
+1. **Install Tailscale** on both computers and sign in with the same account: [tailscale.com/download](https://tailscale.com/download). It's free for personal use.
+2. **Install Deskbridge** on both from the [latest release](https://github.com/TrygveDev/deskbridge/releases/latest):
 
-That runs `macbridge.exe`. Click the gear and pick your Mac from the list of Tailscale devices. It connects, and remembers the Mac for next time.
+   | OS | Download | Notes |
+   |---|---|---|
+   | **Windows 10/11** | `Deskbridge-…-windows-x64-setup.exe` | SmartScreen may say "unknown publisher": **More info → Run anyway**. |
+   | **macOS 13+** | `Deskbridge-…-macos-universal.dmg` | Drag to Applications. The first time you share, allow **Screen Recording** and **Accessibility**. |
+   | **Ubuntu / Debian** | `deskbridge_…_amd64.deb` | `sudo apt install ./deskbridge_…_amd64.deb` |
 
-## Using it
+3. **Open Deskbridge.** The welcome steps check Tailscale, and on a Mac the permissions.
+4. On the computer you want to use: leave **Allow remote control** on.
+5. On the computer you're sitting at: click **Connect** next to it. The other computer asks whether to let you in; click **Allow** there (or **Always allow** for your own devices).
 
-While the picture streams, the mouse and keyboard belong to the Mac:
-- **Mouse:** the pointer over the picture is the Mac's pointer, in the Mac's shape, moved by Windows itself, so it never lags.
-- **Keyboard:** goes to the Mac whenever the macbridge window is active, including ⊞, Alt+Tab and Ctrl+Esc. Volume and media keys stay with Windows, since the sound plays here.
-- **Modifiers:** by default they sit where a Mac keyboard has them: Alt (next to the space bar) is ⌘, ⊞ is ⌥, Ctrl is ⌃. Alt+Tab is ⌘+Tab. You can switch to ⊞ = ⌘ under the gear.
-- **Window:** the outer edge of the window (a thin band, where the pointer turns into a four-way arrow) moves it; the corners resize it, keeping the picture's shape. The rest of the picture is the Mac's. Not in fullscreen.
-- **Leaving:** click another window, or minimize. The Mac lets go of every key and button when macbridge loses focus.
-- **Copy and paste:** text copied on either side can be pasted on the other while connected (⌘C on the Mac, Ctrl+C on the PC). Only text, up to 4 MB, and only what's copied after connecting. Passwords that a password manager marks as secret stay where they were copied, on either side. Turn it off under the gear (**Share the clipboard**).
+<div align="center">
+<img src="docs/images/welcome.png" width="420" alt="The welcome screen"> <img src="docs/images/approval.png" width="420" alt="The question when someone connects: Allow, Always allow or Deny">
+</div>
 
-**The controls** come up when you rest the pointer on the window's bottom edge, or press Ctrl+Alt+Shift+M:
+### In the viewer
 
-| Control | What it does |
-| --- | --- |
-| ═ | Drag to move the window. Not in fullscreen. |
-| ● name · ms | The connection. Green is direct; amber is connecting, or going through a Tailscale relay (slower); red is not connected. The number is the network round trip. |
-| `2560×1440 · 120 ˄` | **Resolution menu.** At the top, how the Mac's own screen relates to this one: **Mirror** (both show the same), **Extend** (a second screen beside the Mac's), or **Extend, main here** (menu bar and Dock on the PC). Below, the size: 2560×1440 (60, 120 or 240 Hz, or HiDPI for sharper text), 1920×1080 or 4K, or the Mac's built-in screen at its own size. Both change live, and the window keeps the picture's shape when you resize it. |
-| `60 Mbps · HEVC ˄` | Bitrate (20–200 Mbps) and codec (HEVC, or H.264 if HEVC stutters). |
-| STATS | Frame rate, latency, round trip, decode time, bitrate, lost/repaired frames, and the sound buffer. |
-| ⚙ | Which Mac, open in fullscreen, keyboard layout, sound on/off, and muting the Mac's speakers. |
-| – ⤢ ✕ | Minimize, fullscreen, and close. |
+| | |
+|---|---|
+| **Controls** | Rest the pointer on the bottom edge, or press **Ctrl+Alt+Shift+M**. |
+| **Fullscreen** | **Ctrl+Alt+Shift+F** or F11. |
+| **Stats** | **Ctrl+Alt+Shift+S**: frame rate, latency, bitrate, loss, sound buffer, and whether Tailscale is direct or relayed. |
+| **Resolution** | The mode menu in the controls. On a Mac, also mirror or extend. |
+| **Move / resize** | Drag the window's edge to move it, a corner to resize (the picture's shape is kept). |
 
-**Shortcuts:** Ctrl+Alt+Shift+F toggles fullscreen, +M shows the controls, and +S toggles stats.
+## Performance
 
-Settings are saved in `%APPDATA%\macbridge\settings.json`.
+Measured between a MacBook Air (M5) on Wi-Fi (802.11ac, 5 GHz) and a Windows PC on Ethernet, over Tailscale (direct), at 2560×1440 120 Hz with HEVC, during 20 seconds of fast scrolling. "Latency" runs from the moment the Mac captures a frame to the moment the PC shows it.
 
-## Testing without the Mac
+<div align="center">
+<img src="docs/charts/latency-wifi.svg" width="760" alt="Latency per second: about 9 ms on average with AWDL off, versus 20 to 70 ms with AWDL on">
+<img src="docs/charts/awdl-summary.svg" width="760" alt="With AWDL off: 106 fps instead of 56, 8.7 ms average latency instead of 25.8, no lost frames instead of 53">
+</div>
 
-`test-sender` stands in for the Mac. It streams an ffmpeg (NVENC) test pattern, or the desktop, using the same protocol. It also sends a pointer image and a short beep every second, and prints the keyboard and mouse input it receives:
+The big win was AWDL, the radio macOS uses for AirDrop and Handoff. Several times a second it takes the Wi-Fi radio to another channel, and a frame arriving at that moment is lost. Deskbridge now pauses AWDL while a Mac is being viewed, and restores it afterwards.
 
-```sh
-cargo run -p test-sender -- --bind 127.0.0.1:47900 [--loss 2] [--bottleneck 80:48] [--clipboard FILE] [--source desktop]
-cargo run -p client-win -- --host 127.0.0.1 --stats [--stats-log]
-```
+When the network can't keep up with a burst (a big keyframe on a slow uplink), sending the whole frame at once overflows a queue somewhere, and the frame never arrives complete. Deskbridge paces video, and adapts the pace to what gets through:
 
-`--loss 2` drops 2% of video packets at random, to watch the error correction work. `--bottleneck 80:48` sends video through a simulated 80 Mbps link with a 48 KB queue, like a weak Wi-Fi uplink, to watch the pacing adapt. `--clipboard FILE` sends that file's text to the PC's clipboard 2 s after it connects, and the sender logs text copied on the PC. `--stats-log` prints a line of numbers a second (frames, latency average and worst, decode, round trip, bitrate, lost, repaired, keyframe requests).
+<div align="center">
+<img src="docs/charts/pacing.svg" width="760" alt="On a simulated 80 Mbps link: about 2 frames per second get through with a fixed 200 Mbps burst, about 120 with adaptive pacing">
+</div>
+
+Each chart is drawn from the viewer's `--stats-log` output by [`docs/charts/make_charts.py`](docs/charts/make_charts.py).
 
 ## How it works
 
-- **Mac (`crates/host-mac`):**
-  - A `CGVirtualDisplay` at the PC monitor's size, which the Mac's own screen mirrors or sits beside.
-  - ScreenCaptureKit captures it as NV12 frames, which go straight into the VideoToolbox hardware encoder. The encoder runs in real time, with no B-frames, low-latency rate control and keyframes on request.
-  - The Mac's sound comes from the same capture, as 16-bit PCM.
-  - The PC's input is replayed as Quartz events.
-  - The pointer's shape is read with `NSCursor`.
-- **Protocol (`crates/proto`):**
-  - Each frame is split into ≤1200-byte datagrams (to fit Tailscale's MTU) with Reed–Solomon parity.
-  - Nothing is retransmitted: after a loss, the client waits for a keyframe and asks for one.
-  - Clock sync gives the true capture-to-screen latency.
-- **PC (`crates/client-win`):**
-  - A low-level keyboard hook and the window procedure send input the moment it happens.
-  - Sound plays through WASAPI from an adaptive jitter buffer, which keeps only a few ms queued.
-  - The Windows HEVC decoder runs on the RTX GPU (DXVA, low-latency mode).
-  - A D3D11 video processor converts each frame and fits it to the window.
-  - Output goes to a DirectComposition swap chain under the gpui controls, presented the moment it's decoded.
+```
+ sharing computer                                             viewing computer
+ capture ─► hardware encoder ─► FEC + pacing ═══ Tailscale ═══► reassembly ─► hardware decoder ─► screen
+ sound ──────────────────────────────────────═══ (WireGuard) ══► jitter buffer ─► speakers
+ input ◄─ approval gate ◄─ Tailscale whois    ═══  one UDP port ◄══ keyboard & mouse (USB HID codes)
+```
 
-Measured on an RTX 5080 PC (test sender over loopback, 2560×1440 @ 120):
-- 120 fps, with 0.2 ms decode.
-- ~1.5–2 ms from encoded frame to screen.
-- 1–4 ms of sound buffered.
-- With 2% simulated packet loss, 958 of 960 damaged frames were repaired from parity.
+Deskbridge has no crypto, accounts or servers of its own. Tailscale encrypts everything and says who each device is, and the person at the shared computer decides who gets in. The protocol, the video path and the security model are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## If something's off on the Mac
+## Status
 
-- **Stutters and "Lost" rising on Wi-Fi, even at a low bitrate:** AWDL is probably on. Check that the host printed "AWDL off while streaming"; if it says it couldn't, add the sudo rule above.
+Deskbridge is young. What works where:
 
-- **Keys or clicks do nothing:** Accessibility isn't allowed for the app running the host (your terminal). Allow it and restart the host.
-- **Only the Mac's own size is offered:** the host prints why. macOS may have refused the virtual display.
-- **Only the desktop shows, no windows:** the screens are side by side (Extend), so the windows are on the Mac's own screen. Pick **Mirror** in the resolution menu, or drag the windows across. If Mirror doesn't take, the host prints why.
-- **The pointer lags like the picture:** this macOS doesn't share the pointer's shape, so the Mac draws it into the video. `--video-cursor` forces this mode.
-- **No sound on the PC with "Mute the Mac's speakers" on:** turn that switch off (and please open an issue). Capture should take the sound before the mute, but that's unverified on macOS 27.
-- **Black picture, or it freezes after fast motion, with "Lost" rising in the stats:** the Mac sends video faster than its Wi-Fi uplink or Tailscale takes it. The host slows down by itself when frames are lost (it prints `frames lost: pacing video at … Mbps`) and speeds up again slowly. To pin the pace instead, start the host with `MACBRIDGE_PACE_MBPS=60`, for example.
-- **Wrong characters:** the host assumes a Norwegian PC keyboard. With another one, set the Mac's input source to the PC keyboard's layout and run the host with `--pc-keyboard mac`. On an ANSI (US) keyboard, the key left of 1 may come out swapped with the § key.
+| | Connect **from** | Be **shared** |
+|---|:---:|:---:|
+| **Windows 10/11** | ✅ | ✅ |
+| **macOS 13+** | ✅ | ✅ |
+| **Linux (Ubuntu 22.04+)** | ✅ H.264 | 🚧 planned |
+
+Known limits:
+- Windows doesn't let other apps control elevated (administrator) windows or the UAC and lock screens.
+- The Linux viewer decodes in software.
+
+## Troubleshooting
+
+- **Stutter or freezes on Wi-Fi.** Open the stats (**Ctrl+Alt+Shift+S**).
+  - If **Path** says *relay*, Tailscale couldn't connect directly. Check that both computers are on the same network, or look into [Tailscale's connection types](https://tailscale.com/kb/1257/connection-types).
+  - If **Lost** keeps rising, try a lower bitrate in the controls, or 60 Hz.
+- **"Waiting for … to accept".** Someone at the other computer has to click **Allow**. Trusted devices skip this.
+- **Black picture from a Mac.** Allow Deskbridge under **System Settings → Privacy & Security → Screen & System Audio Recording**, then reopen it.
+- **Keys or clicks do nothing on a Mac.** Allow Deskbridge under **Accessibility** in the same place.
+
+## Building from source
+
+```sh
+git clone https://github.com/TrygveDev/deskbridge && cd deskbridge
+cargo run -p deskbridge --release
+```
+
+Linux needs a few `-dev` packages; see [CONTRIBUTING.md](CONTRIBUTING.md). Releases are built by GitHub Actions ([docs/RELEASING.md](docs/RELEASING.md)).
+
+## Contributing
+
+Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Issues and pull requests are welcome.
+[MIT](LICENSE). Deskbridge is not affiliated with Tailscale Inc. It uses [gpui](https://www.gpui.rs) from the Zed editor, and Cisco's [OpenH264](https://www.openh264.org) on Linux.

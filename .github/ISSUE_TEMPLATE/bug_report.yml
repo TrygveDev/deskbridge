@@ -1,0 +1,40 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Deskbridge version
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: sharing
+    attributes:
+      label: Computer being viewed (OS and version)
+      placeholder: "macOS 15.2 on a MacBook Air M2"
+  - type: input
+    id: viewing
+    attributes:
+      label: Computer viewing it (OS and version)
+      placeholder: "Windows 11 24H2"
+  - type: input
+    id: network
+    attributes:
+      label: Network
+      description: Wi-Fi or Ethernet on each side; Tailscale direct or relay (the viewer's stats show it).
+      placeholder: "Mac on Wi-Fi 6, PC on Ethernet, Tailscale direct"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or stats
+      description: For lag or stutter, a few lines from `deskbridge --view NAME --stats-log`.
+      render: text

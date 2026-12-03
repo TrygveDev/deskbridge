@@ -1,0 +1,27 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='760' height='282' viewBox='0 0 760 282' font-family='-apple-system, Segoe UI, Helvetica, Arial, sans-serif'>
+<rect x='0.5' y='0.5' width='759' height='281' rx='14' fill='#ffffff' stroke='#e3e6ec'/>
+<text x='24' y='32' font-size='17' font-weight='600' fill='#111827'>What switching AWDL off did</text>
+<text x='24' y='52' font-size='12.5' fill='#5b6472'>Same Mac, same Wi-Fi, same 20 s scroll test. Deskbridge now does it automatically while streaming.</text>
+<text x='24' y='94' font-size='13' fill='#111827'>Frames shown (avg)</text>
+<rect x='210' y='80' width='244.3' height='13' rx='4' fill='#8a93a3'/>
+<text x='460.3' y='91' font-size='11.5' fill='#374151'>56.2 fps</text>
+<rect x='210' y='97' width='460.0' height='13' rx='4' fill='#4f8cff'/>
+<text x='676.0' y='108' font-size='11.5' fill='#374151'>105.8 fps</text>
+<text x='24' y='140' font-size='13' fill='#111827'>Latency (avg)</text>
+<rect x='210' y='126' width='460.0' height='13' rx='4' fill='#8a93a3'/>
+<text x='676.0' y='137' font-size='11.5' fill='#374151'>25.8 ms</text>
+<rect x='210' y='143' width='155.1' height='13' rx='4' fill='#4f8cff'/>
+<text x='371.1' y='154' font-size='11.5' fill='#374151'>8.7 ms</text>
+<text x='24' y='186' font-size='13' fill='#111827'>Worst latency</text>
+<rect x='210' y='172' width='460.0' height='13' rx='4' fill='#8a93a3'/>
+<text x='676.0' y='183' font-size='11.5' fill='#374151'>129.3 ms</text>
+<rect x='210' y='189' width='83.2' height='13' rx='4' fill='#4f8cff'/>
+<text x='299.2' y='200' font-size='11.5' fill='#374151'>23.4 ms</text>
+<text x='24' y='232' font-size='13' fill='#111827'>Frames lost</text>
+<rect x='210' y='218' width='460.0' height='13' rx='4' fill='#8a93a3'/>
+<text x='676.0' y='229' font-size='11.5' fill='#374151'>53 </text>
+<rect x='210' y='235' width='2.0' height='13' rx='4' fill='#4f8cff'/>
+<text x='218.0' y='246' font-size='11.5' fill='#374151'>0 </text>
+<rect x='570' y='22' width='12' height='12' rx='3' fill='#8a93a3'/><text x='588' y='32' font-size='11.5' fill='#374151'>AWDL on</text>
+<rect x='660' y='22' width='12' height='12' rx='3' fill='#4f8cff'/><text x='678' y='32' font-size='11.5' fill='#374151'>AWDL off</text>
+</svg>

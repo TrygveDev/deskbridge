@@ -22,3 +22,8 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# gpui's HTTP client pulls in xattr 0.2.3, which doesn't build on Linux with current libc
+# (ENOATTR is gone there; it is ENODATA). A copy with that one line fixed.
+[patch.crates-io]
+xattr = { path = "third_party/xattr-0.2.3" }

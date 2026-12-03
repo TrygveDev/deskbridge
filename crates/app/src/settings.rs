@@ -26,6 +26,8 @@ pub struct Settings {
     pub sharing: bool,
     /// Devices let in without asking.
     pub trusted: Vec<Trusted>,
+    /// Devices signed in to the same Tailscale account as this one are let in without asking.
+    pub trust_own_devices: bool,
     /// The computer last viewed (its Tailscale name); the viewer's settings below are its.
     pub host: String,
     pub hevc: bool,
@@ -55,6 +57,7 @@ impl Default for Settings {
             onboarded: false,
             sharing: true,
             trusted: Vec::new(),
+            trust_own_devices: false,
             host: String::new(),
             hevc: true,
             bitrate_mbps: 60,

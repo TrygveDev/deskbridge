@@ -1,0 +1,11 @@
+name: Feature request
+description: An idea for Deskbridge
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: What you're trying to do, and how Deskbridge could help.
+    validations:
+      required: true

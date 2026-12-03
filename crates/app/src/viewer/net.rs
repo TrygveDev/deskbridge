@@ -21,8 +21,6 @@ pub enum Command {
     SetArrangement(Arrangement),
     SetBitrate(u32),
     SetCodec(Codec),
-    /// Connect to another computer (a Tailscale name, or IP[:port]).
-    SetHost(String),
     /// Sound here, and the other computer's speakers muted meanwhile.
     SetAudio { enabled: bool, mute_mac: bool },
     /// Text copied here, for the other computer's clipboard.
@@ -135,7 +133,6 @@ fn apply_offline(c: Command, target: &mut Target) {
         Command::SetArrangement(a) => target.arrangement = a,
         Command::SetBitrate(k) => target.bitrate_kbps = k,
         Command::SetCodec(c) => target.codec = c,
-        Command::SetHost(h) => target.host = h,
         Command::SetAudio { enabled, mute_mac } => {
             target.audio = enabled;
             target.mute_mac = mute_mac;
@@ -223,7 +220,7 @@ fn session(shared: &Shared, client: &mut Client, target: &mut Target, jobs: &Sen
                     client.set_audio(enabled, mute_mac);
                 }
                 // These need a new session.
-                Ok(c @ (Command::SetCodec(_) | Command::SetHost(_))) => {
+                Ok(c @ Command::SetCodec(_)) => {
                     apply_offline(c, target);
                     return;
                 }

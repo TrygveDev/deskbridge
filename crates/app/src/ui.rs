@@ -365,3 +365,88 @@ impl Spring {
         self.vel = 0.0;
     }
 }
+
+// Motion: things arrive (fade and rise, one after another), spinners turn, live dots breathe.
+// Each animation is keyed by its element id: a new id (a new page, step or row) plays it again.
+
+use gpui::{Animation, AnimationExt, Transformation, percentage};
+use std::time::Duration;
+
+/// Fades `el` in while it rises a few pixels, starting `delay_ms` after it first appears.
+pub fn appear<E: Styled + IntoElement + 'static>(
+    id: impl Into<ElementId>,
+    delay_ms: u64,
+    el: E,
+) -> gpui::AnimationElement<E> {
+    let total = 380 + delay_ms;
+    let start = delay_ms as f32 / total as f32;
+    el.with_animation(
+        id,
+        Animation::new(Duration::from_millis(total)).with_easing(move |t| {
+            let t = ((t - start) / (1.0 - start)).clamp(0.0, 1.0);
+            gpui::ease_out_quint()(t)
+        }),
+        |el, t| el.opacity(t).relative().top(px((1.0 - t) * 10.0)),
+    )
+}
+
+/// A page sliding in from the right (onboarding steps).
+pub fn slide_in<E: Styled + IntoElement + 'static>(id: impl Into<ElementId>, el: E) -> gpui::AnimationElement<E> {
+    el.with_animation(
+        id,
+        Animation::new(Duration::from_millis(420)).with_easing(gpui::ease_out_quint()),
+        |el, t| el.opacity(t).relative().left(px((1.0 - t) * 28.0)),
+    )
+}
+
+/// A turning ring, for "working on it".
+pub fn spinner(id: impl Into<ElementId>, size: f32, color: u32) -> impl IntoElement {
+    icon("refresh", size)
+        .text_color(rgb(color))
+        .with_animation(id, Animation::new(Duration::from_millis(900)).repeat(), |svg, t| {
+            svg.with_transformation(Transformation::rotate(percentage(t)))
+        })
+}
+
+/// A dot that breathes: something live.
+pub fn pulse_dot(id: impl Into<ElementId>, color: u32) -> impl IntoElement {
+    div()
+        .size(px(8.))
+        .flex_none()
+        .rounded_full()
+        .bg(rgb(color))
+        .with_animation(id, Animation::new(Duration::from_millis(1600)).repeat().with_easing(gpui::ease_in_out), |d, t| {
+            // 1 → 0.35 → 1
+            d.opacity(1.0 - 0.65 * (1.0 - (2.0 * t - 1.0).abs()))
+        })
+}
+
+/// A pop: drops in from slightly above with a small overshoot, and settles (a tick appearing).
+pub fn pop<E: Styled + IntoElement + 'static>(id: impl Into<ElementId>, el: E) -> gpui::AnimationElement<E> {
+    el.with_animation(id, Animation::new(Duration::from_millis(520)), |el, t| {
+        // Back-out easing: past 1 and back.
+        let c = 1.9;
+        let u = t - 1.0;
+        let y = 1.0 + (c + 1.0) * u * u * u + c * u * u;
+        el.opacity((t * 2.5).min(1.0)).relative().top(px((1.0 - y) * -14.0))
+    })
+}
+
+/// A shell command to copy (Linux setup).
+pub fn command(text: &'static str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(12.))
+        .py(px(9.))
+        .rounded(px(8.))
+        .bg(rgb(0x0b0d11))
+        .border_1()
+        .border_color(rgb(LINE))
+        .font_family("monospace")
+        .text_size(px(12.5))
+        .text_color(rgb(0xd7dde8))
+        .child(div().text_color(rgb(0x6b7385)).child("$"))
+        .child(div().flex_1().min_w(px(0.)).child(text))
+}

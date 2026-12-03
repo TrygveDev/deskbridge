@@ -50,17 +50,16 @@ pub enum Decision {
 /// The service's state, for the app's window.
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
-    Off,
     /// Waiting for viewers on this address.
     Listening(IpAddr),
     /// Someone is viewing: their device's name and owner.
     Viewing { name: String, user: String },
-    /// Can't share: why.
-    Failed(String),
 }
 
 struct Gate {
     trusted: Mutex<Vec<Trusted>>,
+    /// Let devices of this Tailscale user in without asking (the "my own devices" setting).
+    own_user: Mutex<Option<String>>,
     pending: Mutex<Option<Request>>,
     answers: Mutex<HashMap<SocketAddr, (Approval, Instant)>>,
     who: Mutex<HashMap<IpAddr, (Whois, Instant)>>,
@@ -94,6 +93,9 @@ impl Gate {
             }
         };
         if self.trusted.lock().unwrap().iter().any(|t| t.node_id == who.node_id) {
+            return Approval::Allow;
+        }
+        if !who.user.is_empty() && self.own_user.lock().unwrap().as_deref() == Some(who.user.as_str()) {
             return Approval::Allow;
         }
         if let Some((a, at)) = self.answers.lock().unwrap().get(&viewer.addr)
@@ -178,7 +180,8 @@ pub struct Service {
 
 impl Service {
     /// Starts sharing on this computer's Tailscale address. `notify` pokes the UI.
-    pub fn start(settings: &Settings, notify: Box<dyn Fn() + Send + Sync>) -> Result<Service, String> {
+    /// `me` is whoever is signed in to Tailscale here (for "let my own devices in").
+    pub fn start(settings: &Settings, me: &str, notify: Box<dyn Fn() + Send + Sync>) -> Result<Service, String> {
         let local = std::env::var_os("DESKBRIDGE_SHARE_LOCAL").is_some();
         let ip = if local {
             IpAddr::from([127, 0, 0, 1])
@@ -193,6 +196,7 @@ impl Service {
         let inner = platform_handler(&session)?;
         let gate = Arc::new(Gate {
             trusted: Mutex::new(settings.trusted.clone()),
+            own_user: Mutex::new((settings.trust_own_devices && !me.is_empty()).then(|| me.to_string())),
             pending: Mutex::new(None),
             answers: Mutex::new(HashMap::new()),
             who: Mutex::new(HashMap::new()),
@@ -245,6 +249,11 @@ impl Service {
     /// The trusted devices changed (one was removed in the app).
     pub fn set_trusted(&self, trusted: &[Trusted]) {
         *self.gate.trusted.lock().unwrap() = trusted.to_vec();
+    }
+
+    /// Devices of Tailscale user `me` get in without asking (or not, with None).
+    pub fn set_own_user(&self, me: Option<String>) {
+        *self.gate.own_user.lock().unwrap() = me;
     }
 
     /// Ends the current session, and doesn't let that viewer straight back in.

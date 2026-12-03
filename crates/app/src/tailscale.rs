@@ -113,6 +113,9 @@ fn status_json() -> Result<serde_json::Value> {
 
 /// Where Tailscale stands here.
 pub fn state() -> State {
+    if std::env::var_os("DESKBRIDGE_DEMO").is_some() {
+        return demo();
+    }
     if cli_path().is_none() {
         return State::NotInstalled;
     }
@@ -164,6 +167,36 @@ fn parse_state(json: &serde_json::Value) -> State {
         .unwrap_or_default()
         .to_string();
     State::Running(Status { me, user, user_name, tailnet, peers })
+}
+
+/// Made-up devices, for screenshots (`DESKBRIDGE_DEMO=1`): no real names or accounts.
+fn demo() -> State {
+    let peer = |name: &str, os: &str, online: bool, ip: [u8; 4], user: &str| Peer {
+        name: name.into(),
+        dns: format!("{}.example-tailnet.ts.net", name.to_lowercase().replace(' ', "-")),
+        os: os.into(),
+        online,
+        ips: vec![IpAddr::from(ip)],
+        direct: true,
+        relay: String::new(),
+        id: format!("n{}", name.len()),
+        user: user.into(),
+    };
+    let me = "you@example.com";
+    State::Running(Status {
+        me: peer("Desk PC", "windows", true, [100, 64, 0, 1], me),
+        user: me.into(),
+        user_name: "You".into(),
+        tailnet: "example.com".into(),
+        peers: vec![
+            peer("Studio Mac", "macOS", true, [100, 64, 0, 2], me),
+            peer("MacBook Air", "macOS", true, [100, 64, 0, 3], me),
+            peer("Ubuntu Workstation", "linux", true, [100, 64, 0, 4], me),
+            peer("Family PC", "windows", true, [100, 64, 0, 5], "alex@example.com"),
+            peer("Old Laptop", "linux", false, [100, 64, 0, 6], me),
+            peer("Phone", "iOS", true, [100, 64, 0, 7], me),
+        ],
+    })
 }
 
 /// The other devices on the tailnet, online ones first, by name.
@@ -241,6 +274,9 @@ fn parse_whois(json: &serde_json::Value) -> Result<Whois> {
 
 /// This computer's name, as the tailnet knows it (else the OS's).
 pub fn this_device_name() -> String {
+    if std::env::var_os("DESKBRIDGE_DEMO").is_some() {
+        return "Desk PC".into();
+    }
     if let State::Running(s) = state() {
         return s.me.name;
     }
@@ -267,6 +303,45 @@ pub fn sign_in() {
     if let Ok(mut c) = cli() {
         // `tailscale up` prints a login URL and opens it; on Windows the tray app does the rest.
         let _ = c.arg("up").spawn();
+    }
+}
+
+/// Tailscale in the Mac App Store.
+pub const APP_STORE: &str = "macappstore://apps.apple.com/app/tailscale/id1475387142";
+
+/// Installs Tailscale where we can drive the OS's package manager: winget on Windows (it
+/// shows Windows' own permission prompt). None: send the user to the download page.
+pub fn install() -> Option<std::process::Child> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let mut probe = Command::new("winget");
+    probe.arg("--version");
+    no_window(&mut probe);
+    probe.output().ok().filter(|o| o.status.success())?;
+    let mut c = Command::new("winget");
+    c.args([
+        "install",
+        "--id",
+        "tailscale.tailscale",
+        "--exact",
+        "--silent",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+    ]);
+    no_window(&mut c);
+    c.spawn().ok()
+}
+
+/// Starts the Tailscale app (it's installed but not running).
+pub fn open_app() {
+    if cfg!(target_os = "macos") {
+        let _ = Command::new("open").args(["-a", "Tailscale"]).spawn();
+    } else if cfg!(windows) {
+        let gui = PathBuf::from(r"C:\Program Files\Tailscale\tailscale-ipn.exe");
+        if gui.exists() {
+            let _ = Command::new(gui).spawn();
+        }
     }
 }
 
