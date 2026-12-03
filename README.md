@@ -5,7 +5,7 @@
 # Deskbridge
 
 **Use your other computers from this one: their screen, with your keyboard, mouse and sound.**
-<br>Mac, Windows and Linux, any way round. Private by design, over your own [Tailscale](https://tailscale.com) network. Built for low latency.
+<br>Share a Windows PC or a Mac; connect from Windows, macOS or Linux. Over your own [Tailscale](https://tailscale.com) network, with no Deskbridge server in between.
 
 [![CI](https://github.com/TrygveDev/deskbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/TrygveDev/deskbridge/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/TrygveDev/deskbridge?include_prereleases&label=release)](https://github.com/TrygveDev/deskbridge/releases/latest)
@@ -26,7 +26,8 @@ Remote-desktop apps either send your screen through someone else's servers, or m
 - **You're in control.** Nobody connects without your OK. Tailscale tells you exactly which device and whose it is, and a banner shows while someone is viewing.
 
 <div align="center">
-<img src="docs/images/viewer.png" width="860" alt="A viewer window showing another computer's screen, with the controls pill and the stats overlay">
+<img src="docs/images/viewer.png" width="860" alt="A viewer window with the controls along the bottom and the stats overlay, showing a test stream">
+<br><sub>The viewer with its controls and stats, here playing a test stream from the same PC.</sub>
 </div>
 
 ## Features
@@ -45,7 +46,7 @@ Remote-desktop apps either send your screen through someone else's servers, or m
   - Adaptive pacing keeps big frames from overflowing slow uplinks.
   - On a Mac, AirDrop's radio is paused while streaming.
 
-## Getting started
+## Setting up
 
 1. **Install Tailscale** on both computers and sign in with the same account: [tailscale.com/download](https://tailscale.com/download). It's free for personal use.
 2. **Install Deskbridge** on both from the [latest release](https://github.com/TrygveDev/deskbridge/releases/latest):
@@ -61,8 +62,16 @@ Remote-desktop apps either send your screen through someone else's servers, or m
 5. On the computer you're sitting at: click **Connect** next to it. The other computer asks whether to let you in; click **Allow** there (or **Always allow** for your own devices).
 
 <div align="center">
-<img src="docs/images/welcome.png" width="420" alt="The welcome screen"> <img src="docs/images/approval.png" width="420" alt="The question when someone connects: Allow, Always allow or Deny">
+<img src="docs/images/tailscale.png" width="420" alt="The welcome step that checks Tailscale is connected"> <img src="docs/images/approval.png" width="420" alt="The question when someone connects: Allow, Always allow or Deny">
 </div>
+
+### Updates
+
+Deskbridge checks GitHub Releases every few hours and downloads a new version in the background. A bar then offers **Restart to update**. Each download is checked against the release's `SHA256SUMS.txt` before it's installed, and on a Mac, a signed copy only takes an update signed by the same developer. You can turn background downloads off, or check by hand, under **Menu → Check for updates**.
+
+- **Windows:** the installer installs for your account only (no administrator needed), so updates install silently.
+- **macOS:** the new app replaces the old one where it is.
+- **Ubuntu / Debian:** the system asks for your password, then `apt` installs the new package.
 
 ### In the viewer
 
@@ -92,6 +101,17 @@ When the network can't keep up with a burst (a big keyframe on a slow uplink), s
 </div>
 
 Each chart is drawn from the viewer's `--stats-log` output by [`docs/charts/make_charts.py`](docs/charts/make_charts.py).
+To compare Deskbridge with other remote-desktop apps, measured the same way from pixels, see [Measuring latency](docs/LATENCY.md).
+
+## Compared with other remote-desktop tools
+
+<div align="center">
+<img src="docs/charts/comparison.svg" width="900" alt="Comparison table: what each tool needs to connect, where the screen travels, open source, free for personal use, which OSes can be controlled">
+</div>
+
+The table is drawn from each tool's own documentation ([TeamViewer](https://www.teamviewer.com/en-us/global/support/knowledge-base/teamviewer-classic/licensing/personal-use/commercial-use-suspected), [Parsec](https://flathub.org/apps/com.parsecgaming.parsec), [Windows Remote Desktop](https://learn.microsoft.com/en-us/answers/questions/2193146/why-is-my-window-11-home-not-allowing-me-to-remote), [RustDesk](https://github.com/rustdesk/rustdesk-server)) as of December 2026. Spotted something out of date? Please open an issue.
+
+**Latency isn't in the table on purpose.** Vendors measure latency in different ways, so their numbers can't be compared with each other. [`tools/latency-probe`](docs/LATENCY.md) measures any of these apps the same way, glass to glass, from the pixels on screen. Measured comparisons will appear here as they're run on the same computers and network.
 
 ## How it works
 
@@ -126,6 +146,7 @@ Known limits:
 - **"Waiting for … to accept".** Someone at the other computer has to click **Allow**. Trusted devices skip this.
 - **Black picture from a Mac.** Allow Deskbridge under **System Settings → Privacy & Security → Screen & System Audio Recording**, then reopen it.
 - **Keys or clicks do nothing on a Mac.** Allow Deskbridge under **Accessibility** in the same place.
+- **Nobody can connect to a Windows PC.** If the home window says the firewall may keep others out, click **Allow through firewall**. It adds one rule for Deskbridge, limited to Tailscale addresses.
 
 ## Building from source
 

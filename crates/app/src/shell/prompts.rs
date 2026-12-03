@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, App, AppContext, Bounds, Context, IntoElement, ParentElement, Render, StatefulInteractiveElement,
+    App, AppContext, Bounds, Context, FocusHandle, InteractiveElement, KeyDownEvent, IntoElement, ParentElement, Render, StatefulInteractiveElement,
     Styled, TitlebarOptions,
     WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, px,
     rgb, rgba, size,
@@ -22,12 +22,29 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 pub(super) struct Approval {
     req: Request,
     home: WeakEntity<Home>,
+    /// Keyboard focus: the window's, and the three answers (Deny first: the safe default).
+    root: FocusHandle,
+    keys: [FocusHandle; 3],
 }
 
 impl Approval {
     fn answer(&mut self, d: Decision, cx: &mut Context<Self>) {
         let id = self.req.id;
         let _ = self.home.update(cx, |home, cx| home.decide(id, d, cx));
+    }
+
+    /// An answer button: click it, or Tab to it and press Enter or Space.
+    fn answer_button(&self, i: usize, label: &'static str, primary: bool, d: Decision, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        ui::button(("answer", i), label, primary)
+            .track_focus(&self.keys[i])
+            .focus(|s| s.border_color(rgb(ui::FOCUS)))
+            .on_click(cx.listener(move |this, _, _, cx| this.answer(d, cx)))
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                    this.answer(d, cx);
+                    cx.stop_propagation();
+                }
+            }))
     }
 }
 
@@ -42,6 +59,15 @@ impl Render for Approval {
         window.request_animation_frame();
         let progress = left.as_secs_f32() / ANSWER_WITHIN.as_secs_f32();
         div()
+            .id("approval")
+            .track_focus(&self.root)
+            // Tab moves between the answers; Escape is "Deny".
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| match e.keystroke.key.as_str() {
+                "tab" if e.keystroke.modifiers.shift => window.focus_prev(),
+                "tab" => window.focus_next(),
+                "escape" => this.answer(Decision::Deny, cx),
+                _ => {}
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -54,7 +80,7 @@ impl Render for Approval {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(ui::pop("ask-icon", ui::tile("shield", ui::AMBER)))
+                    .child(ui::tile("shield", ui::AMBER))
                     .child(
                         div()
                             .flex()
@@ -65,9 +91,12 @@ impl Render for Approval {
                             .child(ui::body(format!("{name} · {os}"))),
                     ),
             )
-            .child(ui::body(format!(
-                "{name}{owner} wants to see this screen and use its keyboard and mouse. Only allow devices you recognise."
-            )))
+            .child(
+                ui::body(format!(
+                    "{name}{owner} wants to see this screen and use its keyboard and mouse. Only allow devices you recognise."
+                ))
+                .flex_none(),
+            )
             .child(
                 div()
                     .h(px(3.))
@@ -82,15 +111,15 @@ impl Render for Approval {
                     .items_center()
                     .gap(px(8.))
                     .child(div().flex_1().text_size(px(11.)).text_color(rgb(ui::MUTED)).child(format!("Denied in {} s", left.as_secs())))
-                    .child(ui::button("deny", "Deny", false).on_click(cx.listener(|this, _, _, cx| this.answer(Decision::Deny, cx))))
-                    .child(ui::button("always", "Always allow", false).on_click(cx.listener(|this, _, _, cx| this.answer(Decision::AlwaysAllow, cx))))
-                    .child(ui::button("once", "Allow", true).on_click(cx.listener(|this, _, _, cx| this.answer(Decision::AllowOnce, cx)))),
+                    .child(self.answer_button(0, "Deny", false, Decision::Deny, cx))
+                    .child(self.answer_button(1, "Always allow", false, Decision::AlwaysAllow, cx))
+                    .child(self.answer_button(2, "Allow", true, Decision::AllowOnce, cx)),
             )
     }
 }
 
 pub(super) fn open_approval(req: Request, home: WeakEntity<Home>, cx: &mut App) -> Option<WindowHandle<Approval>> {
-    let bounds = Bounds::centered(None, size(px(460.), px(236.)), cx);
+    let bounds = Bounds::centered(None, size(px(460.), px(224.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some("Deskbridge".into()), appears_transparent: false, traffic_light_position: None }),
@@ -102,7 +131,15 @@ pub(super) fn open_approval(req: Request, home: WeakEntity<Home>, cx: &mut App) 
         app_id: Some("deskbridge".into()),
         ..Default::default()
     };
-    let h = cx.open_window(options, |_, cx| cx.new(|_| Approval { req, home })).ok()?;
+    let h = cx
+        .open_window(options, |window, cx| {
+            cx.new(|cx| {
+                let keys = [cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)];
+                window.focus(&keys[0]);
+                Approval { req, home, root: cx.focus_handle(), keys }
+            })
+        })
+        .ok()?;
     let _ = h.update(cx, |_, w, _| w.activate_window());
     Some(h)
 }
@@ -135,7 +172,8 @@ pub(super) struct Banner {
 impl Render for Banner {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let who = if self.user.is_empty() { self.name.clone() } else { format!("{} ({})", self.name, self.user) };
-        div()
+        // It drops in from the top edge of the screen, where it lives.
+        ui::drop_in("banner-in", div()
             .size_full()
             .flex()
             .items_center()
@@ -144,28 +182,27 @@ impl Render for Banner {
             .bg(rgb(0x1d2027))
             .border_1()
             .border_color(rgb(0x343a46))
-            .child(ui::pulse_dot("viewing-dot", ui::RED))
+            .child(ui::dot(ui::RED))
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
                     .text_size(px(13.))
                     .text_color(rgb(ui::TEXT))
+                    .truncate()
                     .child(format!("{who} is viewing this computer")),
             )
             .child(ui::button("banner-stop", "Disconnect", true).on_click(cx.listener(|this, _, _, cx| {
                 let _ = this.home.update(cx, |home, cx| home.disconnect_viewer(cx));
-            })))
-            .with_animation("banner-in", Animation::new(Duration::from_millis(350)).with_easing(gpui::ease_out_quint()), |d, t| {
-                d.opacity(t)
-            })
+            }))))
+
     }
 }
 
 pub(super) fn open_banner(name: String, user: String, home: WeakEntity<Home>, cx: &mut App) -> Option<WindowHandle<Banner>> {
     let display = cx.primary_display()?;
     let area = display.bounds();
-    let w = px(480.);
+    let w = px(560.);
     let origin = point(area.origin.x + (area.size.width - w) / 2., area.origin.y + px(12.));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds { origin, size: size(w, px(50.)) })),

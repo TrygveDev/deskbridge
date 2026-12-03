@@ -1,0 +1,49 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='980' height='364' viewBox='0 0 980 364' font-family='-apple-system, Segoe UI, Helvetica, Arial, sans-serif'>
+<rect x='0.5' y='0.5' width='979' height='363' rx='14' fill='#ffffff' stroke='#e3e6ec'/>
+<text x='24' y='32' font-size='17' font-weight='600' fill='#111827'>How Deskbridge compares</text>
+<text x='24' y='52' font-size='12.5' fill='#5b6472'>From each tool's own documentation, December 2026. Latency isn't compared here: see the README for why.</text>
+<text x='198' y='88' font-size='11.5' font-weight='600' fill='#5b6472'>To connect you need</text>
+<text x='351' y='88' font-size='11.5' font-weight='600' fill='#5b6472'>Your screen travels</text>
+<text x='504' y='88' font-size='11.5' font-weight='600' fill='#5b6472'>Open source</text>
+<text x='658' y='88' font-size='11.5' font-weight='600' fill='#5b6472'>Free for personal use</text>
+<text x='811' y='88' font-size='11.5' font-weight='600' fill='#5b6472'>Can be controlled</text>
+<rect x='12' y='102' width='956' height='36' rx='8' fill='#eef3ff' stroke='#c9d8ff'/>
+<text x='24' y='126' font-size='13' font-weight='700' fill='#4f8cff'>Deskbridge</text>
+<text x='198' y='126' font-size='12' fill='#374151'>Tailscale (free)</text>
+<text x='351' y='126' font-size='12' fill='#374151'>Direct, else Tailscale relay</text>
+<text x='504' y='126' font-size='12' fill='#0f7a3d'>Yes (MIT)</text>
+<text x='658' y='126' font-size='12' fill='#0f7a3d'>Yes</text>
+<text x='811' y='126' font-size='12' fill='#374151'>Windows, macOS</text>
+<text x='24' y='166' font-size='13' font-weight='600' fill='#111827'>TeamViewer</text>
+<text x='198' y='166' font-size='12' fill='#374151'>ID + password</text>
+<text x='351' y='166' font-size='12' fill='#374151'>Direct, else vendor relay</text>
+<text x='504' y='166' font-size='12' fill='#374151'>No</text>
+<text x='658' y='166' font-size='12' fill='#0f7a3d'>Yes, non-commercial</text>
+<text x='811' y='166' font-size='12' fill='#374151'>Windows, macOS, Linux</text>
+<rect x='12' y='182' width='956' height='36' rx='8' fill='#f7f8fa'/>
+<text x='24' y='206' font-size='13' font-weight='600' fill='#111827'>Parsec</text>
+<text x='198' y='206' font-size='12' fill='#374151'>Parsec account</text>
+<text x='351' y='206' font-size='12' fill='#374151'>Direct, else relay</text>
+<text x='504' y='206' font-size='12' fill='#374151'>No</text>
+<text x='658' y='206' font-size='12' fill='#0f7a3d'>Yes</text>
+<text x='811' y='206' font-size='12' fill='#374151'>Windows, macOS</text>
+<text x='24' y='246' font-size='13' font-weight='600' fill='#111827'>Chrome Remote Desktop</text>
+<text x='198' y='246' font-size='12' fill='#374151'>Google account</text>
+<text x='351' y='246' font-size='12' fill='#374151'>Direct, else Google relay</text>
+<text x='504' y='246' font-size='12' fill='#374151'>No</text>
+<text x='658' y='246' font-size='12' fill='#0f7a3d'>Yes</text>
+<text x='811' y='246' font-size='12' fill='#374151'>Windows, macOS, Linux</text>
+<rect x='12' y='262' width='956' height='36' rx='8' fill='#f7f8fa'/>
+<text x='24' y='286' font-size='13' font-weight='600' fill='#111827'>Windows Remote Desktop</text>
+<text x='198' y='286' font-size='12' fill='#374151'>Open ports or a VPN</text>
+<text x='351' y='286' font-size='12' fill='#374151'>Direct</text>
+<text x='504' y='286' font-size='12' fill='#374151'>No</text>
+<text x='658' y='286' font-size='12' fill='#374151'>Host needs Windows Pro</text>
+<text x='811' y='286' font-size='12' fill='#374151'>Windows Pro</text>
+<text x='24' y='326' font-size='13' font-weight='600' fill='#111827'>RustDesk</text>
+<text x='198' y='326' font-size='12' fill='#374151'>ID + password</text>
+<text x='351' y='326' font-size='12' fill='#374151'>Public or self-hosted relay</text>
+<text x='504' y='326' font-size='12' fill='#0f7a3d'>Yes (AGPL)</text>
+<text x='658' y='326' font-size='12' fill='#0f7a3d'>Yes</text>
+<text x='811' y='326' font-size='12' fill='#374151'>Windows, macOS, Linux</text>
+</svg>

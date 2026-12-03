@@ -107,6 +107,34 @@ pub fn is_keyframe(codec: Codec, frame: &[u8]) -> bool {
     nal_units(frame).iter().any(|n| nal_type(codec, n).is_some_and(|t| is_key_nal(codec, t)))
 }
 
+/// A parameter set: SPS or PPS (H.264); VPS, SPS or PPS (HEVC).
+fn is_parameter_set(codec: Codec, t: u8) -> bool {
+    match codec {
+        Codec::H264 => matches!(t, 7 | 8),
+        Codec::Hevc => matches!(t, 32..=34),
+    }
+}
+
+/// The parameter sets in an Annex B frame, as Annex B (empty if it has none).
+pub fn parameter_sets(codec: Codec, frame: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for nal in nal_units(frame) {
+        if nal_type(codec, nal).is_some_and(|t| is_parameter_set(codec, t)) {
+            push_nal(&mut out, nal);
+        }
+    }
+    out
+}
+
+/// Whether an Annex B frame carries an SPS (so a decoder can start from it).
+pub fn has_sps(codec: Codec, frame: &[u8]) -> bool {
+    let sps = match codec {
+        Codec::H264 => 7,
+        Codec::Hevc => 33,
+    };
+    nal_units(frame).iter().any(|n| nal_type(codec, n) == Some(sps))
+}
+
 /// Whether a length-prefixed (AVCC) frame holds a keyframe.
 pub fn avcc_is_keyframe(codec: Codec, src: &[u8], len_size: usize) -> bool {
     let mut at = 0;
@@ -217,6 +245,20 @@ mod tests {
         assert!(!is_keyframe(Codec::Hevc, &delta));
         assert!(avcc_is_keyframe(Codec::Hevc, &[0, 0, 0, 3, 19 << 1, 1, 0x80], 4));
         assert!(!avcc_is_keyframe(Codec::Hevc, &[0, 0, 0, 3, 1 << 1, 1, 0x80], 4));
+    }
+
+    #[test]
+    fn parameter_sets_are_found() {
+        let key = annexb(&[hevc(35, false), hevc(32, false), hevc(33, false), hevc(34, false), hevc(19, true)]);
+        assert!(has_sps(Codec::Hevc, &key));
+        assert_eq!(parameter_sets(Codec::Hevc, &key), annexb(&[hevc(32, false), hevc(33, false), hevc(34, false)]));
+        let bare = annexb(&[hevc(19, true)]);
+        assert!(!has_sps(Codec::Hevc, &bare));
+        assert!(parameter_sets(Codec::Hevc, &bare).is_empty());
+        // H.264: AUD, SPS, PPS, IDR.
+        let h264 = annexb(&[vec![9, 0xF0], vec![0x67, 0x64, 0x00], vec![0x68, 0xEE], vec![0x65, 0x88]]);
+        assert!(has_sps(Codec::H264, &h264));
+        assert_eq!(parameter_sets(Codec::H264, &h264), annexb(&[vec![0x67, 0x64, 0x00], vec![0x68, 0xEE]]));
     }
 
     #[test]

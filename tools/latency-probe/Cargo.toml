@@ -1,0 +1,28 @@
+[package]
+name = "latency-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Glass-to-glass latency of any remote-desktop app, measured from pixels: a time code on the remote screen, read back from the viewer's screen"
+
+[[bin]]
+name = "latency-probe"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+# The same gpui as the app (runtime_shaders: no Metal toolchain needed on macOS).
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_Performance",
+    "Win32_UI_HiDpi",
+]

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for the hardened runtime (Developer ID, not sandboxed).
+
+  Deskbridge needs none of the runtime exceptions: it is pure Rust plus system frameworks, Metal
+  compiles its shaders without JIT memory, and it records the screen and posts input through
+  Screen Recording and Accessibility, which are TCC permissions (granted in System Settings), not
+  entitlements. It plays sound but never records the microphone. If that changes, add e.g.
+  com.apple.security.device.audio-input here and NSMicrophoneUsageDescription to Info.plist.
+-->
+<plist version="1.0">
+<dict>
+</dict>
+</plist>

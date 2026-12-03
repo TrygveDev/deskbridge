@@ -318,13 +318,13 @@ impl Viewer {
     fn mode_menu(&self, room: Pixels, status: &Status, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let mut menu = ui::panel("mode-menu", 270., room);
         if status.modes.is_empty() {
-            return menu.child(ui::header("RESOLUTION")).child(ui::note("Connect to see the modes."));
+            return menu.child(ui::header("Resolution")).child(ui::note("Connect to see the modes."));
         }
         // A Mac offers a display sized for this monitor (beside its own screen, or mirrored)
         // as well as its own screen; other computers just their screens' sizes.
         let sized_modes = status.modes.iter().any(|m| m.extended);
         if !sized_modes {
-            menu = menu.child(ui::header("RESOLUTION"));
+            menu = menu.child(ui::header("Resolution"));
             for (i, m) in status.modes.iter().copied().enumerate() {
                 let checked = status.mode == Some(m);
                 menu = menu.child(
@@ -335,7 +335,7 @@ impl Viewer {
             return menu;
         }
         let sized = status.mode.is_none_or(|m| m.extended);
-        menu = menu.child(ui::header("THE MAC'S SCREEN"));
+        menu = menu.child(ui::header("The Mac's screen"));
         for (i, a) in Arrangement::ALL.into_iter().enumerate() {
             let (text, detail) = match a {
                 Arrangement::Mirror => ("Mirror", "The Mac's screen shows the same"),
@@ -353,8 +353,8 @@ impl Viewer {
         }
         menu = menu.child(ui::rule());
         let groups = [
-            (true, "SIZED FOR THIS MONITOR", "The Mac's desktop at this monitor's size."),
-            (false, "THE MAC'S OWN SIZE", "The Mac's built-in screen as it is."),
+            (true, "Sized for this monitor", "The Mac's desktop at this monitor's size."),
+            (false, "The Mac's own size", "The Mac's built-in screen as it is."),
         ];
         for (extended, title, note) in groups {
             let modes: Vec<(usize, Mode)> =
@@ -383,7 +383,7 @@ impl Viewer {
     }
 
     fn quality_menu(&self, room: Pixels, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let mut menu = ui::panel("quality-menu", 240., room).child(ui::header("BITRATE"));
+        let mut menu = ui::panel("quality-menu", 240., room).child(ui::header("Bitrate"));
         for (i, mbps) in BITRATES.into_iter().enumerate() {
             let detail = match mbps {
                 20 => Some("Weak Wi-Fi".to_string()),
@@ -399,7 +399,7 @@ impl Viewer {
         // This build decodes H.264 only on Linux.
         let hevc_here = !cfg!(target_os = "linux");
         menu.child(ui::rule())
-            .child(ui::header("CODEC"))
+            .child(ui::header("Codec"))
             .child(
                 ui::item("hevc", "HEVC".into(), Some("Sharper at the same bitrate".into()), self.settings.hevc && hevc_here, hevc_here)
                     .on_click(cx.listener(|this, _, _, cx| this.pick_codec(Codec::Hevc, cx))),
@@ -415,7 +415,7 @@ impl Viewer {
         let mac_here = Os::this() == Os::MacOs;
         let between_mac_and_pc = (status.host_os == Os::MacOs) != mac_here;
         let mut menu = ui::panel("settings-menu", 280., room)
-            .child(ui::header("WINDOW"))
+            .child(ui::header("Window"))
             .child(ui::switch("start-fullscreen", "Open in fullscreen", self.settings.start_fullscreen).on_click(
                 cx.listener(|this, _, _, cx| {
                     this.settings.start_fullscreen = !this.settings.start_fullscreen;
@@ -435,7 +435,7 @@ impl Viewer {
             };
             menu = menu
                 .child(ui::rule())
-                .child(ui::header("KEYBOARD"))
+                .child(ui::header("Keyboard"))
                 .child(ui::switch("mac-keys", label, self.settings.mac_keys).on_click(cx.listener(|this, _, _, cx| {
                     this.settings.mac_keys = !this.settings.mac_keys;
                     input::set_native_modifiers(this.settings.mac_keys);
@@ -445,7 +445,7 @@ impl Viewer {
                 .child(ui::note(if self.settings.mac_keys { on } else { off }.to_string()));
         }
         menu.child(ui::rule())
-            .child(ui::header("SOUND"))
+            .child(ui::header("Sound"))
             .child(ui::switch("audio", "Play its sound here", self.settings.audio).on_click(cx.listener(|this, _, _, cx| {
                 this.settings.audio = !this.settings.audio;
                 this.audio_changed();
@@ -459,7 +459,7 @@ impl Viewer {
                 },
             )))
             .child(ui::rule())
-            .child(ui::header("CLIPBOARD"))
+            .child(ui::header("Clipboard"))
             .child(ui::switch("clipboard", "Share the clipboard", self.settings.clipboard).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.settings.clipboard = !this.settings.clipboard;
@@ -470,7 +470,7 @@ impl Viewer {
             )))
             .child(ui::note(format!("Text copied here pastes on {there}, and back. Passwords stay put.")))
             .child(ui::rule())
-            .child(ui::header("SHORTCUTS"))
+            .child(ui::header("Shortcuts"))
             .child(ui::note(
                 "Ctrl+Alt+Shift+F fullscreen · +M these controls · +S stats. Rest the pointer on the bottom edge for the controls.",
             ))
@@ -488,10 +488,11 @@ impl Viewer {
     fn render_controls(&mut self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let viewport = window.viewport_size();
         let room = (viewport.height - px(90.)).max(px(160.));
+        // Menus rise out of the pill that opened them.
         let menu = match self.menu {
-            Some(Menu::Mode) => Some(self.mode_menu(room, status, cx)),
-            Some(Menu::Quality) => Some(self.quality_menu(room, cx)),
-            Some(Menu::Settings) => Some(self.settings_menu(room, status, cx)),
+            Some(Menu::Mode) => Some(ui::appear("menu-mode", 0, self.mode_menu(room, status, cx))),
+            Some(Menu::Quality) => Some(ui::appear("menu-quality", 0, self.quality_menu(room, cx))),
+            Some(Menu::Settings) => Some(ui::appear("menu-settings", 0, self.settings_menu(room, status, cx))),
             None => None,
         };
 
@@ -575,7 +576,7 @@ impl Viewer {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Quality, cx))),
             )
             .child(
-                ui::chip("stats", "STATS", if stats { "ON".into() } else { "OFF".into() }, stats, 84.)
+                ui::chip("stats", "Stats", stats, 58.)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_stats(cx))),
             )
             .child(ui::divider())
@@ -755,18 +756,25 @@ impl Render for Viewer {
         let status = self.shared.status();
         let streaming = status.phase == Phase::Streaming;
         let name = if !status.host_name.is_empty() { status.host_name.clone() } else { status.host.clone() };
-        let message = match &status.phase {
+        // (icon, colour, spinning, title, detail), while there's no picture.
+        let message: Option<(&'static str, u32, bool, String, String)> = match &status.phase {
             Phase::Streaming => None,
             Phase::Connecting => Some((
+                "cast",
+                ui::ACCENT,
+                true,
                 format!("Connecting to {name}…"),
                 "Deskbridge has to be running there, with “Allow remote control” on.".to_string(),
             )),
             Phase::Waiting => Some((
+                "shield",
+                ui::AMBER,
+                true,
                 format!("Waiting for {name} to accept…"),
-                "Someone at that computer needs to allow this connection.".to_string(),
+                "Someone at that computer needs to click Allow.".to_string(),
             )),
-            Phase::Ended(why) => Some((why.clone(), "Trying again…".to_string())),
-            Phase::Failed(why) => Some((why.clone(), String::new())),
+            Phase::Ended(why) => Some(("refresh", ui::AMBER, true, why.clone(), "Trying again…".to_string())),
+            Phase::Failed(why) => Some(("x-circle", ui::RED, false, why.clone(), String::new())),
         };
         let controls = self.render_controls(&status, window, cx);
         let video = if streaming { platform::video_element(&self.shared) } else { None };
@@ -802,23 +810,38 @@ impl Render for Viewer {
             .capture_any_mouse_up(cx.listener(|this, e: &MouseUpEvent, window, _| this.on_button(e.button, e.position, false, window)))
             .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, window, _| this.on_scroll(e, window)))
             .children(video.map(|v| div().absolute().size_full().child(v)))
-            .children(message.map(|(title, detail)| {
-                div()
-                    .absolute()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgba(0xffffffcc))
-                            .child(SharedString::from(title)),
-                    )
-                    .child(div().text_size(px(12.)).text_color(rgba(0xffffff66)).child(SharedString::from(detail)))
+            .children(message.map(|(icon, colour, busy, title, detail)| {
+                let phase_key = format!("phase-{icon}");
+                div().absolute().size_full().flex().items_center().justify_center().child(ui::appear(
+                    SharedString::from(phase_key),
+                    0,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(ui::logo(64.))
+                        .child(
+                            div()
+                                .mt(px(8.))
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(if busy {
+                                    ui::spinner("phase-spin", 16., colour).into_any_element()
+                                } else {
+                                    ui::icon(icon, 16.).text_color(rgb(colour)).into_any_element()
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(16.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgba(0xffffffdd))
+                                        .child(SharedString::from(title)),
+                                ),
+                        )
+                        .child(div().text_size(px(12.5)).text_color(rgba(0xffffff70)).child(SharedString::from(detail))),
+                ))
             }))
             .when(streaming && self.settings.stats, |d| d.child(self.render_stats(&status)))
             .child(controls)
@@ -932,6 +955,7 @@ pub fn run(args: Args) {
     platform::clipboard::start(commands.clone(), settings.clipboard);
     let start_fullscreen = args.fullscreen || settings.start_fullscreen;
 
+    ui::set_reduce_motion(!platform::animations_enabled());
     Application::new().with_assets(ui::Assets).run(move |cx: &mut App| {
         let saved = settings.window.map(|[x, y, w, h]| Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) });
         let bounds = saved
@@ -951,6 +975,9 @@ pub fn run(args: Args) {
         };
         cx.open_window(options, |window, cx| {
             let native = platform::attach(window, &shared);
+            // On Linux the clipboard is gpui's, watched from its foreground thread.
+            #[cfg(target_os = "linux")]
+            platform::clipboard::attach(cx);
             let view = cx.new(|cx| {
                 // Redraw when another thread has news.
                 cx.spawn(async move |this, cx| {

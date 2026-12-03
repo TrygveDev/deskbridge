@@ -6,17 +6,20 @@ mod help;
 mod home;
 mod onboarding;
 mod prompts;
+mod updates;
 
+use std::collections::HashMap;
 use std::process::{Child, Command};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Application, Bounds, ClipboardItem, Context, IntoElement, Menu, MenuItem, ParentElement, Render,
-    Styled, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, actions, div,
-    px, rgb, size,
+    App, AppContext, Application, Bounds, ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    Menu, MenuItem, ParentElement, Render, Stateful, StatefulInteractiveElement, Styled, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, actions, div, px, rgb, size,
 };
 use proto::Os;
 
@@ -24,6 +27,7 @@ use crate::host::{self, Decision, Service};
 use crate::settings::Settings;
 use crate::tailscale::{self, State as Ts};
 use crate::ui;
+use crate::update::{self, Updater};
 use prompts::{Approval, Banner};
 
 actions!(deskbridge, [Quit, About, Hide]);
@@ -96,10 +100,74 @@ struct Home {
     opened_login: bool,
     toast: Option<Toast>,
     toasts: u64,
+    /// Opens when you sign in to this computer.
+    autostart: bool,
+    /// The last move went back (pages slide in from the side you're moving toward).
+    back: bool,
+    /// Keyboard focus: the window's own, and one per control the keyboard can reach.
+    root_focus: FocusHandle,
+    focus: HashMap<String, FocusHandle>,
+    /// Updates from GitHub Releases, and when to look next.
+    updater: Updater,
+    next_check: Instant,
+    /// Windows Firewall and Deskbridge (Windows; checked in the background).
+    firewall: Arc<Mutex<FirewallState>>,
+}
+
+#[derive(Default)]
+struct FirewallState {
+    state: Option<crate::firewall::Firewall>,
+    /// Waiting for the administrator's OK.
+    busy: bool,
+    error: Option<String>,
 }
 
 impl Home {
+    /// A control the keyboard can reach: Tab to it (a ring shows), Enter or Space presses it,
+    /// as a click does. `key` names it, so it keeps its focus across redraws.
+    fn control(
+        &mut self,
+        key: impl Into<String>,
+        el: Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<gpui::Div> {
+        let handle = self.focus.entry(key.into()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
+        let action = Rc::new(action);
+        let by_key = action.clone();
+        el.track_focus(&handle)
+            .focus(|s| s.border_color(rgb(ui::FOCUS)))
+            .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                    by_key(this, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+    }
+
+    /// Keys for the whole window: Tab and Shift+Tab move between controls, Escape steps back
+    /// (closes the menu, goes back a step or to the home page), Enter continues a welcome step.
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match e.keystroke.key.as_str() {
+            "tab" if e.keystroke.modifiers.shift => window.focus_prev(),
+            "tab" => window.focus_next(),
+            "escape" if self.menu_open => {
+                self.menu_open = false;
+                cx.notify();
+            }
+            "escape" => match self.page {
+                Page::Onboarding(_) => self.prev_step(cx),
+                Page::Help | Page::About => self.go(Page::Home, cx),
+                Page::Home => {}
+            },
+            "enter" if matches!(self.page, Page::Onboarding(_)) => self.continue_step(cx),
+            _ => {}
+        }
+    }
+
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.back = false;
         self.page = page;
         self.menu_open = false;
         cx.notify();
@@ -127,6 +195,7 @@ impl Home {
             let i = steps.iter().position(|s| *s == cur).unwrap_or(0);
             if i > 0 {
                 self.go(Page::Onboarding(steps[i - 1]), cx);
+                self.back = true;
             }
         }
     }
@@ -181,7 +250,8 @@ impl Home {
             self.signing_in = None;
         }
         // Sharing runs while it's on and Tailscale is connected (after a failure, retry now and then).
-        let want = self.settings.sharing && matches!(self.ts, Ts::Running(_)) && self.settings.onboarded;
+        // Demo mode (screenshots) never listens for real.
+        let want = self.settings.sharing && matches!(self.ts, Ts::Running(_)) && self.settings.onboarded && !demo();
         if want
             && self.service.is_none()
             && self.service_error.as_ref().is_none_or(|(_, at)| at.elapsed() > Duration::from_secs(10))
@@ -201,6 +271,18 @@ impl Home {
             #[cfg(target_os = "macos")]
             host::macos::stopped();
             changed = true;
+        }
+        // Look for updates now and then (downloading them too, if that's on).
+        // (Not in demo mode, unless it's pointed at a test feed.)
+        if Instant::now() >= self.next_check && (!demo() || std::env::var_os("DESKBRIDGE_UPDATE_FEED").is_some()) {
+            self.next_check = Instant::now() + update::EVERY;
+            self.updater.check(self.settings.auto_update);
+        }
+        // An update is installing: get out of its way; the new version starts by itself.
+        if self.updater.status() == update::Status::Restarting {
+            self.service = None;
+            cx.quit();
+            return;
         }
         if self.toast.as_ref().is_some_and(|t| t.at.elapsed() > Duration::from_secs(4)) {
             self.toast = None;
@@ -295,6 +377,14 @@ impl Home {
         cx.notify();
     }
 
+    fn set_autostart(&mut self, on: bool, cx: &mut Context<Self>) {
+        match crate::autostart::set(on) {
+            Ok(()) => self.autostart = on,
+            Err(e) => self.toast(format!("Couldn't change that: {e}"), cx),
+        }
+        cx.notify();
+    }
+
     fn untrust(&mut self, node_id: String, cx: &mut Context<Self>) {
         self.settings.trusted.retain(|t| t.node_id != node_id);
         self.save(|s, v| s.trusted = v.trusted.clone());
@@ -368,13 +458,16 @@ impl Render for Home {
             ))
         });
         div()
+            .id("home-root")
+            .track_focus(&self.root_focus)
+            .on_key_down(cx.listener(Self::on_key))
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(rgb(ui::PAGE))
             .text_color(rgb(ui::TEXT))
-            .when(!onboarding, |d| d.child(self.top_bar(cx)))
+            .when(!onboarding, |d| d.child(self.top_bar(cx)).children(self.update_bar(cx)))
             .child(div().flex_1().min_h(px(0.)).child(page))
             .children(toast)
     }
@@ -404,12 +497,13 @@ fn watch_tailscale(watch: Arc<Watch>) {
 }
 
 /// Runs the app: the home window (or the welcome steps), sharing, and the menus.
-pub fn run() {
+pub fn run(minimized: bool, updated: bool) {
     let settings = Settings::load();
     let (waker, mut woken) = futures::channel::mpsc::unbounded::<()>();
     let watch = Arc::new(Watch { ts: Mutex::new(tailscale::state()), waker });
     watch_tailscale(watch.clone());
 
+    ui::set_reduce_motion(!crate::platform::animations_enabled());
     Application::new().with_assets(ui::Assets).run(move |cx: &mut App| {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![
@@ -506,10 +600,30 @@ pub fn run() {
                         opened_login: false,
                         toast: None,
                         toasts: 0,
+                        autostart: crate::autostart::enabled(),
+                        back: false,
+                        root_focus: {
+                            let h = cx.focus_handle();
+                            window.focus(&h);
+                            h
+                        },
+                        focus: HashMap::new(),
+                        updater: {
+                            let watch = watch.clone();
+                            Updater::new(Arc::new(move || watch.wake()))
+                        },
+                        // The first look a few seconds in, once the window is up.
+                        next_check: Instant::now() + Duration::from_secs(5),
+                        firewall: Default::default(),
                     }
+                    .tap_firewall()
+                    .tap_updated(updated)
                 })
             })
             .expect("open window");
+        if minimized {
+            let _ = window.update(cx, |_, window, _| window.minimize_window());
+        }
         cx.on_action(move |_: &About, cx| {
             let _ = window.update(cx, |home: &mut Home, _, cx| home.go(Page::About, cx));
         });
@@ -545,4 +659,9 @@ fn os_icon(os: &str) -> &'static str {
 
 fn this_os() -> &'static str {
     Os::this().name()
+}
+
+/// Made-up devices and states for screenshots (`DESKBRIDGE_DEMO`); nothing real is shared.
+fn demo() -> bool {
+    std::env::var_os("DESKBRIDGE_DEMO").is_some()
 }

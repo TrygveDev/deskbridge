@@ -68,6 +68,9 @@ struct Gate {
     notify: Box<dyn Fn() + Send + Sync>,
     /// Tests and the test sender connect over loopback; real use never does.
     allow_local: bool,
+    /// Nobody is at this computer to ask (`--share-only`): loopback viewers come straight in,
+    /// trusted devices too, and anyone else is turned away.
+    headless: bool,
 }
 
 impl Gate {
@@ -84,6 +87,9 @@ impl Gate {
 
     fn approve(&self, viewer: &Peer) -> Approval {
         let ip = viewer.addr.ip();
+        if self.headless && ip.is_loopback() {
+            return Approval::Allow;
+        }
         let who = if self.allow_local && ip.is_loopback() {
             Whois { node_id: "local".into(), name: viewer.name.clone(), os: String::new(), user: String::new(), user_name: String::new() }
         } else {
@@ -102,6 +108,9 @@ impl Gate {
             && at.elapsed() < ANSWER_HOLDS
         {
             return a.clone();
+        }
+        if self.headless {
+            return Approval::Deny("Nobody is at the other computer to let you in".into());
         }
         let mut pending = self.pending.lock().unwrap();
         match pending.as_ref() {
@@ -182,6 +191,16 @@ impl Service {
     /// Starts sharing on this computer's Tailscale address. `notify` pokes the UI.
     /// `me` is whoever is signed in to Tailscale here (for "let my own devices in").
     pub fn start(settings: &Settings, me: &str, notify: Box<dyn Fn() + Send + Sync>) -> Result<Service, String> {
+        Service::open(settings, me, notify, false)
+    }
+
+    /// Sharing with nobody at this computer to ask (`--share-only`): loopback viewers and
+    /// trusted devices only.
+    pub fn start_headless(settings: &Settings) -> Result<Service, String> {
+        Service::open(settings, "", Box::new(|| {}), true)
+    }
+
+    fn open(settings: &Settings, me: &str, notify: Box<dyn Fn() + Send + Sync>, headless: bool) -> Result<Service, String> {
         let local = std::env::var_os("DESKBRIDGE_SHARE_LOCAL").is_some();
         let ip = if local {
             IpAddr::from([127, 0, 0, 1])
@@ -203,6 +222,7 @@ impl Service {
             next_id: AtomicU64::new(1),
             notify,
             allow_local: local,
+            headless,
         });
         session.spawn(Arc::new(Gated { gate: gate.clone(), inner }));
         eprintln!("sharing on {addr}");
@@ -279,12 +299,16 @@ fn platform_clock() -> fn() -> u64 {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        fn clock() -> u64 {
-            static START: std::sync::OnceLock<proto::clock::MonoClock> = std::sync::OnceLock::new();
-            START.get_or_init(proto::clock::MonoClock::new).now_us()
-        }
-        clock
+        now_us
     }
+}
+
+/// Microseconds on the host's clock (a `MonoClock`): pongs carry it, and capture times must
+/// be stamped on it.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn now_us() -> u64 {
+    static START: std::sync::OnceLock<proto::clock::MonoClock> = std::sync::OnceLock::new();
+    START.get_or_init(proto::clock::MonoClock::new).now_us()
 }
 
 fn platform_handler(session: &HostSession) -> Result<Arc<dyn HostHandler>, String> {
