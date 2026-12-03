@@ -200,10 +200,11 @@ begin
   Result := '';
 end;
 
-// The startup option starts out as it is now, so it agrees with the app's own switch.
+// The startup option starts out as it is now, so it agrees with the app's own switch. Only when
+// someone sees the page: silent installs take /TASKS, or the previous install's choices.
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if (CurPageID = wpSelectTasks) and not TasksPageShown then
+  if (CurPageID = wpSelectTasks) and not TasksPageShown and not WizardSilent then
   begin
     TasksPageShown := True;
     if RegValueExists(HKEY_CURRENT_USER, RunKey, 'Deskbridge') then

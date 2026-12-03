@@ -1,5 +1,6 @@
-# Clicks through the installer's wizard and saves a screenshot of each page (release.yml runs it
-# in Windows PowerShell, for UI Automation), then uninstalls again.
+# Goes through the installer's wizard and saves a screenshot of each page (release.yml runs it),
+# then uninstalls again. It presses Enter on each page, which picks the default button (Just for
+# me, Next, Install, Finish).
 #
 #   windows-wizard-screenshots.ps1 -Setup dist\Deskbridge-<version>-windows-x64-setup.exe -Out screenshots -Theme dark
 param(
@@ -9,12 +10,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class ShotWin {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -30,36 +33,22 @@ if (-not (Test-Path $personalize)) { New-Item $personalize | Out-Null }
 Set-ItemProperty $personalize AppsUseLightTheme ([int]($Theme -eq 'light'))
 Set-ItemProperty $personalize SystemUsesLightTheme ([int]($Theme -eq 'light'))
 
-$AE = [System.Windows.Automation.AutomationElement]
-$Scope = [System.Windows.Automation.TreeScope]
-$Title = 'Install Deskbridge'
-
-function Get-SetupWindows {
-    $cond = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $Title)
-    @($AE::RootElement.FindAll($Scope::Children, $cond))
-}
-# Waits for a button whose name matches, in any of the setup's windows; returns window and button.
-function Wait-Button([string] $Like, [int] $Seconds = 60) {
-    $cond = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+# The first dialog is a task dialog (#32770); the wizard is Inno Setup's TWizardForm.
+function Wait-Window([string] $Class, [string] $Title, [int] $Seconds = 60) {
     $deadline = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $deadline) {
-        foreach ($w in Get-SetupWindows) {
-            try {
-                foreach ($b in $w.FindAll($Scope::Descendants, $cond)) {
-                    if ($b.Current.Name -like $Like -and $b.Current.IsEnabled -and -not $b.Current.IsOffscreen) { return @($w, $b) }
-                }
-            } catch { }
-        }
-        Start-Sleep -Milliseconds 300
+        # [NullString]: PowerShell would pass $null as "", which only matches untitled windows.
+        $h = if ($Title) { [ShotWin]::FindWindow($Class, $Title) } else { [ShotWin]::FindWindow($Class, [NullString]::Value) }
+        if ($h -ne [IntPtr]::Zero -and [ShotWin]::IsWindowVisible($h)) { return $h }
+        Start-Sleep -Milliseconds 250
     }
-    throw "no '$Like' button within $Seconds s"
+    throw "no $Class window within $Seconds s"
 }
-function Save-Screenshot([System.Windows.Automation.AutomationElement] $Window, [string] $Name) {
-    $h = [IntPtr]$Window.Current.NativeWindowHandle
-    [ShotWin]::SetForegroundWindow($h) | Out-Null
-    Start-Sleep -Milliseconds 900 # let the page finish drawing
+function Save-Window([IntPtr] $Handle, [string] $Name) {
+    [ShotWin]::SetForegroundWindow($Handle) | Out-Null
+    Start-Sleep -Milliseconds 1200 # let the page finish drawing
     $r = New-Object ShotWin+RECT
-    [ShotWin]::DwmGetWindowAttribute($h, 9, [ref]$r, 16) | Out-Null # DWMWA_EXTENDED_FRAME_BOUNDS
+    [ShotWin]::DwmGetWindowAttribute($Handle, 9, [ref]$r, 16) | Out-Null # DWMWA_EXTENDED_FRAME_BOUNDS
     $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size)
@@ -74,29 +63,28 @@ function Save-Screen([string] $Name) {
     [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
     $bmp.Save((Join-Path $Out "wizard-$Theme-$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
 }
-function Invoke-Button($Button) {
-    $Button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-    Start-Sleep -Milliseconds 700
+function Press-Enter([IntPtr] $Handle) {
+    [ShotWin]::SetForegroundWindow($Handle) | Out-Null
+    Start-Sleep -Milliseconds 300
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Start-Sleep -Milliseconds 1200
 }
 
-Add-Type -AssemblyName System.Windows.Forms
 $setup = Start-Process $Setup -PassThru
 try {
-    $w, $b = Wait-Button '*for*me*'
-    Save-Screenshot $w '1-who'
-    Invoke-Button $b
-    $w, $b = Wait-Button '*Next*'
-    Save-Screenshot $w '2-welcome'
-    Invoke-Button $b
-    $w, $b = Wait-Button '*Next*'
-    Save-Screenshot $w '3-folder'
-    Invoke-Button $b
-    $w, $b = Wait-Button 'Install'
-    Save-Screenshot $w '4-options'
-    Invoke-Button $b
-    $w, $b = Wait-Button '*Finish*' 180
-    Save-Screenshot $w '5-finished'
-    Invoke-Button $b
+    $who = Wait-Window '#32770' 'Install Deskbridge'
+    Save-Window $who '1-who'
+    Press-Enter $who                    # Just for me (the default)
+    $w = Wait-Window 'TWizardForm' $null
+    Save-Window $w '2-welcome'
+    Press-Enter $w                      # Next
+    Save-Window $w '3-folder'
+    Press-Enter $w                      # Next
+    Save-Window $w '4-options'
+    Press-Enter $w                      # Install
+    Start-Sleep -Seconds 8              # installing takes a second or two
+    Save-Window $w '5-finished'
+    Press-Enter $w                      # Finish (opens Deskbridge)
     $setup.WaitForExit(60000) | Out-Null
 } catch {
     Save-Screen 'error'
@@ -109,6 +97,8 @@ try {
         Start-Process $un -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
         for ($i = 0; $i -lt 60 -and (Test-Path "$env:LOCALAPPDATA\Programs\Deskbridge\deskbridge.exe"); $i++) { Start-Sleep 1 }
     }
+    if (-not $setup.HasExited) { Stop-Process -Id $setup.Id -Force -ErrorAction SilentlyContinue }
+    Get-Process | Where-Object { $_.ProcessName -like 'Deskbridge-*-setup*' } | Stop-Process -Force -ErrorAction SilentlyContinue
     Set-ItemProperty $personalize AppsUseLightTheme 1
     Set-ItemProperty $personalize SystemUsesLightTheme 1
 }
