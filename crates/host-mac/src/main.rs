@@ -268,6 +268,10 @@ mod host {
     }
 
     pub fn main() {
+        let all: Vec<String> = std::env::args().skip(1).collect();
+        if all.first().map(String::as_str) == Some("--pick-mode") {
+            std::process::exit(crate::vdisplay::pick_mode_main(&all[1..]));
+        }
         let mut bind: Option<SocketAddr> = None;
         let mut video_cursor = false;
         let mut args = std::env::args().skip(1);

@@ -128,10 +128,14 @@ impl VirtualDisplay {
         let mode_class = class(c"CGVirtualDisplayMode")?;
         let settings_class = class(c"CGVirtualDisplaySettings")?;
         let scale = if hidpi { 2 } else { 1 };
-        let (pw, ph) = (width as u64 * scale, height as u64 * scale);
+        let pw = width as u64 * scale;
         unsafe {
+            // The mode is in points: with HiDPI on, macOS draws it at twice that (2560×1440
+            // HiDPI is 5120×2880 pixels). Given in pixels, it would need 4x, past MAX_PIXELS,
+            // and macOS 27 quietly keeps the display as it was.
             let alloc: Id = msg(mode_class as *const _ as Id, sel!(alloc));
-            let mode = owned(msg_mode(alloc, sel!(initWithWidth:height:refreshRate:), pw, ph, hz as f64), "display mode")?;
+            let (w, h) = (width as u64, height as u64);
+            let mode = owned(msg_mode(alloc, sel!(initWithWidth:height:refreshRate:), w, h, hz as f64), "display mode")?;
             let modes = NSArray::from_retained_slice(&[mode]);
             let settings = owned(msg(settings_class as *const _ as Id, sel!(new)), "display settings")?;
             let s = Retained::as_ptr(&settings) as Id;
@@ -142,53 +146,94 @@ impl VirtualDisplay {
                 return Err(format!("macOS refused {width}×{height} at {hz} Hz"));
             }
         }
-        // The change takes a moment; then make sure the right variant is on (macOS offers both
-        // the HiDPI and the plain one of a HiDPI mode).
-        let start = Instant::now();
-        let mut picked = start;
-        loop {
-            if self.current() == Some((width as usize, pw as usize)) {
-                return Ok(());
-            }
-            if start.elapsed() > Duration::from_secs(3) {
-                break;
-            }
-            // Give macOS half a second to settle by itself before choosing for it.
-            if start.elapsed() > Duration::from_millis(500) && picked.elapsed() > Duration::from_millis(400) {
-                self.pick(width as usize, pw as usize, hz as f64);
-                picked = Instant::now();
-            }
-            std::thread::sleep(Duration::from_millis(30));
+        // macOS 27 doesn't tell the process that owns a virtual display its modes (it sees only
+        // the bounds, which are the same for the HiDPI and the plain variant), so another process
+        // waits for the change and picks the variant: this program again, with --pick-mode.
+        if current(self.id).is_none() {
+            return settle_elsewhere(self.id, width, pw as u32, hz);
         }
-        match self.current() {
-            Some((w, p)) => Err(format!("the virtual display stayed at {w} points ({p} pixels) wide")),
-            None => Err("the virtual display has no mode".into()),
+        settle(self.id, width as usize, pw as usize, hz as f64)
+    }
+}
+
+/// Waits for the display to be `width` points and `pixels` wide, and if macOS settles on
+/// another variant (it offers both the HiDPI and the plain one of a HiDPI mode), picks it.
+fn settle(id: CGDirectDisplayID, width: usize, pixels: usize, hz: f64) -> Result<(), String> {
+    let start = Instant::now();
+    let mut picked = start;
+    loop {
+        if current(id) == Some((width, pixels)) {
+            return Ok(());
+        }
+        if start.elapsed() > Duration::from_secs(3) {
+            break;
+        }
+        // Give macOS half a second to settle by itself before choosing for it.
+        if start.elapsed() > Duration::from_millis(500) && picked.elapsed() > Duration::from_millis(400) {
+            pick(id, width, pixels, hz);
+            picked = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    match current(id) {
+        Some((w, p)) => Err(format!("the virtual display stayed at {w} points ({p} pixels) wide")),
+        None => Err("the virtual display has no mode".into()),
+    }
+}
+
+/// `settle`, in a process of its own.
+fn settle_elsewhere(id: CGDirectDisplayID, width: u32, pixels: u32, hz: u32) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("can't find this program to set the mode: {e}"))?;
+    let out = std::process::Command::new(exe)
+        .args(["--pick-mode", &id.to_string(), &width.to_string(), &pixels.to_string(), &hz.to_string()])
+        .output()
+        .map_err(|e| format!("can't set the mode: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// `macbridge-host --pick-mode ID WIDTH PIXELS HZ`: run by `settle_elsewhere`. The exit code
+/// says whether the display got there; why not goes to stderr.
+pub fn pick_mode_main(args: &[String]) -> i32 {
+    let n: Vec<u32> = args.iter().filter_map(|a| a.parse().ok()).collect();
+    let [id, width, pixels, hz] = n[..] else {
+        eprintln!("usage: macbridge-host --pick-mode ID WIDTH PIXELS HZ");
+        return 2;
+    };
+    match settle(id, width as usize, pixels as usize, hz as f64) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
         }
     }
+}
 
-    /// The display's width in points and in pixels.
-    fn current(&self) -> Option<(usize, usize)> {
-        let m = CGDisplayCopyDisplayMode(self.id)?;
-        Some((CGDisplayMode::width(Some(&m)), CGDisplayMode::pixel_width(Some(&m))))
-    }
+/// The display's width in points and in pixels.
+fn current(id: CGDirectDisplayID) -> Option<(usize, usize)> {
+    let m = CGDisplayCopyDisplayMode(id)?;
+    Some((CGDisplayMode::width(Some(&m)), CGDisplayMode::pixel_width(Some(&m))))
+}
 
-    /// Selects the listed mode `width` points and `pixels` wide, nearest `hz`.
-    fn pick(&self, width: usize, pixels: usize, hz: f64) {
-        let yes = CFBoolean::new(true);
-        let options = unsafe {
-            CFDictionary::<CFString, CFType>::from_slices(&[kCGDisplayShowDuplicateLowResolutionModes], &[yes.as_ref()])
-        };
-        let Some(all) = (unsafe { CGDisplayCopyAllDisplayModes(self.id, Some(options.as_opaque())) }) else { return };
-        let all: CFRetained<CFArray<CGDisplayMode>> = unsafe { CFRetained::cast_unchecked(all) };
-        let best = all
-            .iter()
-            .filter(|m| CGDisplayMode::width(Some(m)) == width && CGDisplayMode::pixel_width(Some(m)) == pixels)
-            .min_by(|a, b| {
-                let d = |m: &CGDisplayMode| (CGDisplayMode::refresh_rate(Some(m)) - hz).abs();
-                d(a).total_cmp(&d(b))
-            });
-        if let Some(m) = best {
-            unsafe { CGDisplaySetDisplayMode(self.id, Some(&m), None) };
-        }
+/// Selects the listed mode `width` points and `pixels` wide, nearest `hz`.
+fn pick(id: CGDirectDisplayID, width: usize, pixels: usize, hz: f64) {
+    let yes = CFBoolean::new(true);
+    let options = unsafe {
+        CFDictionary::<CFString, CFType>::from_slices(&[kCGDisplayShowDuplicateLowResolutionModes], &[yes.as_ref()])
+    };
+    let Some(all) = (unsafe { CGDisplayCopyAllDisplayModes(id, Some(options.as_opaque())) }) else { return };
+    let all: CFRetained<CFArray<CGDisplayMode>> = unsafe { CFRetained::cast_unchecked(all) };
+    let best = all
+        .iter()
+        .filter(|m| CGDisplayMode::width(Some(m)) == width && CGDisplayMode::pixel_width(Some(m)) == pixels)
+        .min_by(|a, b| {
+            let d = |m: &CGDisplayMode| (CGDisplayMode::refresh_rate(Some(m)) - hz).abs();
+            d(a).total_cmp(&d(b))
+        });
+    if let Some(m) = best {
+        unsafe { CGDisplaySetDisplayMode(id, Some(&m), None) };
     }
 }
