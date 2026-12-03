@@ -42,11 +42,26 @@ pub fn append_pcm(sample: &CMSampleBuffer, out: &mut Vec<i16>) -> bool {
             count: 0,
             buffers: [AudioBuffer { mNumberChannels: 0, mDataByteSize: 0, mData: std::ptr::null_mut() }; 8],
         };
+        // The list's size must be exactly what the sample needs: macOS 27 refuses a larger one
+        // (kCMSampleBufferError_ArrayTooSmall).
+        let mut needed = 0usize;
+        let status = sample.audio_buffer_list_with_retained_block_buffer(
+            &mut needed,
+            std::ptr::null_mut(),
+            0,
+            None,
+            None,
+            ASSURE_16_BYTE_ALIGNMENT,
+            std::ptr::null_mut(),
+        );
+        if status != 0 || needed == 0 || needed > size_of::<Buffers>() {
+            return false;
+        }
         let mut block: *mut CMBlockBuffer = std::ptr::null_mut();
         let status = sample.audio_buffer_list_with_retained_block_buffer(
             std::ptr::null_mut(),
             &mut list as *mut Buffers as *mut AudioBufferList,
-            size_of::<Buffers>(),
+            needed,
             None,
             None,
             ASSURE_16_BYTE_ALIGNMENT,
