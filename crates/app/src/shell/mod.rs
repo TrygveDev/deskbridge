@@ -6,6 +6,7 @@ mod help;
 mod home;
 mod onboarding;
 mod prompts;
+mod updates;
 
 use std::collections::HashMap;
 use std::process::{Child, Command};
@@ -26,6 +27,7 @@ use crate::host::{self, Decision, Service};
 use crate::settings::Settings;
 use crate::tailscale::{self, State as Ts};
 use crate::ui;
+use crate::update::{self, Updater};
 use prompts::{Approval, Banner};
 
 actions!(deskbridge, [Quit, About, Hide]);
@@ -105,6 +107,9 @@ struct Home {
     /// Keyboard focus: the window's own, and one per control the keyboard can reach.
     root_focus: FocusHandle,
     focus: HashMap<String, FocusHandle>,
+    /// Updates from GitHub Releases, and when to look next.
+    updater: Updater,
+    next_check: Instant,
 }
 
 impl Home {
@@ -256,6 +261,18 @@ impl Home {
             #[cfg(target_os = "macos")]
             host::macos::stopped();
             changed = true;
+        }
+        // Look for updates now and then (downloading them too, if that's on).
+        // (Not in demo mode, unless it's pointed at a test feed.)
+        if Instant::now() >= self.next_check && (!demo() || std::env::var_os("DESKBRIDGE_UPDATE_FEED").is_some()) {
+            self.next_check = Instant::now() + update::EVERY;
+            self.updater.check(self.settings.auto_update);
+        }
+        // An update is installing: get out of its way; the new version starts by itself.
+        if self.updater.status() == update::Status::Restarting {
+            self.service = None;
+            cx.quit();
+            return;
         }
         if self.toast.as_ref().is_some_and(|t| t.at.elapsed() > Duration::from_secs(4)) {
             self.toast = None;
@@ -440,7 +457,7 @@ impl Render for Home {
             .flex_col()
             .bg(rgb(ui::PAGE))
             .text_color(rgb(ui::TEXT))
-            .when(!onboarding, |d| d.child(self.top_bar(cx)))
+            .when(!onboarding, |d| d.child(self.top_bar(cx)).children(self.update_bar(cx)))
             .child(div().flex_1().min_h(px(0.)).child(page))
             .children(toast)
     }
@@ -470,7 +487,7 @@ fn watch_tailscale(watch: Arc<Watch>) {
 }
 
 /// Runs the app: the home window (or the welcome steps), sharing, and the menus.
-pub fn run(minimized: bool) {
+pub fn run(minimized: bool, updated: bool) {
     let settings = Settings::load();
     let (waker, mut woken) = futures::channel::mpsc::unbounded::<()>();
     let watch = Arc::new(Watch { ts: Mutex::new(tailscale::state()), waker });
@@ -581,7 +598,14 @@ pub fn run(minimized: bool) {
                             h
                         },
                         focus: HashMap::new(),
+                        updater: {
+                            let watch = watch.clone();
+                            Updater::new(Arc::new(move || watch.wake()))
+                        },
+                        // The first look a few seconds in, once the window is up.
+                        next_check: Instant::now() + Duration::from_secs(5),
                     }
+                    .tap_updated(updated)
                 })
             })
             .expect("open window");

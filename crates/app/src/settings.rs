@@ -49,6 +49,8 @@ pub struct Settings {
     pub mute_mac: bool,
     /// Text copied on either side pastes on the other.
     pub clipboard: bool,
+    /// Download new versions in the background (they install when you click Restart).
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -70,6 +72,7 @@ impl Default for Settings {
             audio: true,
             mute_mac: true,
             clipboard: true,
+            auto_update: true,
         }
     }
 }

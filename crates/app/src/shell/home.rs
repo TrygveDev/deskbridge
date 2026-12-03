@@ -242,11 +242,12 @@ impl Home {
                             .flex()
                             .gap(px(8.))
                             .child(self.control("about-site", ui::button("about-site", "Website", false), cx, move |_, _, cx| cx.open_url(repo)))
-                            .child(self.control("about-updates", ui::button("about-updates", "Check for updates", false), cx, move |_, _, cx| {
-                                cx.open_url(&format!("{repo}/releases/latest"))
+                            .child(self.control("about-notes", ui::button("about-notes", "Release notes", false), cx, move |_, _, cx| {
+                                cx.open_url(&format!("{repo}/releases"))
                             }))
-                            .child(self.control("about-back", ui::button("about-back", "Back", true), cx, |this, _, cx| this.go(Page::Home, cx))),
+                            .child(self.control("about-back", ui::button("about-back", "Back", false), cx, |this, _, cx| this.go(Page::Home, cx))),
                     )
+                    .child(div().pt(px(6.)).child(self.update_section(cx)))
                     .child(div().text_size(px(11.)).text_color(rgba(0xffffff4d)).child("MIT licensed · Not affiliated with Tailscale Inc.")),
             ),
         )
@@ -311,6 +312,7 @@ impl Home {
                                 .child(self.control("m-ts", menu_row("m-ts", "link", "Tailscale setup"), cx, |this, _, cx| this.go(Page::Onboarding(Step::Tailscale), cx)))
                                 .child(self.control("m-welcome", menu_row("m-welcome", "refresh", "Show the welcome again"), cx, |this, _, cx| this.go(Page::Onboarding(Step::Welcome), cx)))
                                 .child(self.control("m-about", menu_row("m-about", "info", "About Deskbridge"), cx, |this, _, cx| this.go(Page::About, cx)))
+                                .child(self.control("m-update", menu_row("m-update", "refresh", "Check for updates"), cx, |this, _, cx| this.open_updates(cx)))
                                 .child(div().h(px(1.)).my(px(4.)).bg(rgb(ui::LINE)))
                                 .child(self.control("m-quit", menu_row("m-quit", "power", "Quit Deskbridge"), cx, |_, _, cx| cx.quit())),
                         ))

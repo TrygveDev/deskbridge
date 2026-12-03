@@ -2,6 +2,8 @@
 //! keyboard, mouse and sound), and let them use this one, over Tailscale.
 //!
 //!     deskbridge [--minimized]       the app: home window, sharing this computer
+//!     deskbridge --check-update [--download [--install]]
+//!                                    what the updater would find, fetch and install (testing)
 //!     deskbridge --view NAME [--fullscreen] [--stats] [--stats-log]
 //!                                    a viewer window for the computer NAME (the app starts these)
 //!     deskbridge --share-only        just the sharing service, no window (testing): viewers on
@@ -18,6 +20,7 @@ mod settings;
 mod shell;
 mod tailscale;
 mod ui;
+mod update;
 mod viewer;
 
 fn main() {
@@ -30,6 +33,7 @@ fn main() {
     let mut view: Option<viewer::view::Args> = None;
     let mut minimized = false;
     let mut share_only = false;
+    let mut updated = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--view" => {
@@ -42,6 +46,12 @@ fn main() {
             // Started at sign-in: stay out of the way.
             autostart::FLAG => minimized = true,
             "--share-only" => share_only = true,
+            // Started by the updater: say so.
+            "--updated" => updated = true,
+            "--check-update" => {
+                update::cli();
+                return;
+            }
             // macOS adds this when launched from Finder.
             a if a.starts_with("-psn_") => {}
             other => eprintln!("ignoring unknown argument {other}"),
@@ -50,7 +60,7 @@ fn main() {
     match view {
         Some(v) => viewer::view::run(v),
         None if share_only => share_only_main(),
-        None => shell::run(minimized),
+        None => shell::run(minimized, updated),
     }
 }
 
