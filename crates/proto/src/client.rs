@@ -13,7 +13,7 @@ use crate::clipboard::ClipboardSync;
 use crate::clock::{ClockSync, MonoClock};
 use crate::video::{Frame, ReassemblyStats, Reassembler};
 use crate::wire::{
-    Arrangement, Codec, Control, InputEvent, KIND_AUDIO, KIND_CONTROL, KIND_VIDEO, MAX_DATAGRAM, MAX_INPUT_EVENTS, Mode,
+    Arrangement, Codec, Os, Control, InputEvent, KIND_AUDIO, KIND_CONTROL, KIND_VIDEO, MAX_DATAGRAM, MAX_INPUT_EVENTS, Mode,
     PROTOCOL_VERSION,
 };
 
@@ -50,11 +50,17 @@ pub struct ClientConfig {
     /// Sound wanted, and the Mac's own speakers quiet meanwhile.
     pub audio: bool,
     pub mute_mac: bool,
+    /// This device's name and OS, for the host's "allow?" question.
+    pub name: String,
+    pub os: Os,
 }
 
 #[derive(Debug)]
 pub enum ClientEvent {
-    Started { codec: Codec, mode: Mode, bitrate_kbps: u32 },
+    /// The stream started; `host` and `host_os` are the other computer's name and OS.
+    Started { codec: Codec, mode: Mode, bitrate_kbps: u32, host: String, host_os: Os },
+    /// Someone at the other computer is being asked to let us in.
+    Waiting,
     Modes { current: Mode, modes: Vec<Mode> },
     Frame(Frame),
     /// The Mac's pointer image.
@@ -306,6 +312,8 @@ impl Client {
             fec_percent: self.cfg.fec_percent,
             mode: self.cfg.mode,
             arrangement: self.cfg.arrangement,
+            name: self.cfg.name.clone(),
+            os: self.cfg.os,
         }
     }
 
@@ -439,7 +447,8 @@ impl Client {
     fn control(&mut self, msg: Control, emit: &mut impl FnMut(ClientEvent)) {
         match msg {
             Control::Pong { client_us, host_us } => self.sync.update(client_us, host_us, self.clock.now_us()),
-            Control::StreamStart { generation, codec, mode, bitrate_kbps } => {
+            Control::Waiting if !self.started => emit(ClientEvent::Waiting),
+            Control::StreamStart { generation, codec, mode, bitrate_kbps, name, os } => {
                 // A new stream (or our hello answered again): its first frame is a keyframe.
                 // After a gap, or from a restarted host, the generation can be the one we had,
                 // with frame ids from 0 again: start the reassembly over, or they all look late.
@@ -453,7 +462,7 @@ impl Client {
                 self.set_started(true);
                 self.waiting_key = true;
                 self.last_key_request = None;
-                emit(ClientEvent::Started { codec, mode, bitrate_kbps });
+                emit(ClientEvent::Started { codec, mode, bitrate_kbps, host: name, host_os: os });
             }
             Control::Modes { current, modes } => emit(ClientEvent::Modes { current, modes }),
             Control::InputAck { epoch, seq } => self.input.acked(epoch, seq),
@@ -472,7 +481,7 @@ impl Client {
             }
             Control::Bye(why) => {
                 self.set_started(false);
-                emit(ClientEvent::Ended(if why.is_empty() { "The Mac ended the session".into() } else { why }));
+                emit(ClientEvent::Ended(if why.is_empty() { "The other computer ended the session".into() } else { why }));
             }
             _ => {}
         }

@@ -10,11 +10,12 @@ pub mod client;
 pub mod clipboard;
 pub mod clock;
 pub mod host;
+pub mod keys;
 pub mod net;
 pub mod video;
 pub mod wire;
 
-pub use wire::{Arrangement, Codec, Control, DEFAULT_PORT, InputEvent, Mode};
+pub use wire::{Arrangement, Codec, Control, DEFAULT_PORT, InputEvent, Mode, Os};
 
 #[cfg(test)]
 mod session_tests {
@@ -25,7 +26,7 @@ mod session_tests {
     use crate::client::{Client, ClientConfig, ClientEvent};
     use crate::clock::MonoClock;
     use crate::host::{HostHandler, HostSession, StreamInfo, StreamRequest};
-    use crate::wire::{Arrangement, Codec, InputEvent, Mode};
+    use crate::wire::{Arrangement, Codec, InputEvent, Mode, Os};
 
     #[derive(Default)]
     struct Fake {
@@ -72,6 +73,8 @@ mod session_tests {
             arrangement: Default::default(),
             audio: false,
             mute_mac: false,
+            name: "test viewer".into(),
+            os: Os::Windows,
         })
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -117,6 +120,8 @@ mod session_tests {
             arrangement: Default::default(),
             audio: true,
             mute_mac: false,
+            name: "test viewer".into(),
+            os: Os::Windows,
         })
         .unwrap();
 
@@ -201,6 +206,8 @@ mod session_tests {
             arrangement: Default::default(),
             audio: true,
             mute_mac: true,
+            name: "test viewer".into(),
+            os: Os::Windows,
         })
         .unwrap();
         let mut cursor = None;
@@ -263,5 +270,91 @@ mod session_tests {
         }
         assert_eq!(fake.audio.lock().unwrap().last(), Some(&(false, false)));
         assert_eq!(fake.inputs.lock().unwrap().last(), Some(&InputEvent::ReleaseAll));
+    }
+
+    /// Lets viewers in, keeps them waiting, or turns them away, as told.
+    struct Gate {
+        answer: Mutex<crate::host::Approval>,
+        asked: Mutex<Vec<crate::host::Peer>>,
+    }
+
+    impl HostHandler for Gate {
+        fn approve(&self, viewer: &crate::host::Peer) -> crate::host::Approval {
+            self.asked.lock().unwrap().push(viewer.clone());
+            self.answer.lock().unwrap().clone()
+        }
+        fn start(&self, req: &StreamRequest) -> Result<StreamInfo, String> {
+            let mode = Mode::new(1280, 720, 60);
+            Ok(StreamInfo { codec: req.codec, mode, modes: vec![mode] })
+        }
+        fn stop(&self) {}
+        fn keyframe(&self) {}
+        fn set_bitrate(&self, _: u32) {}
+    }
+
+    fn poll_until(client: &mut Client, events: &mut Vec<ClientEvent>, done: impl Fn(&[ClientEvent]) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done(events) && Instant::now() < deadline {
+            client.poll(&mut |e| events.push(e));
+        }
+    }
+
+    #[test]
+    fn a_viewer_waits_for_approval_then_is_let_in_and_can_be_sent_away() {
+        use crate::host::Approval;
+        let host = HostSession::bind("127.0.0.1:0".parse().unwrap(), clock).unwrap();
+        host.set_name("Office Mac");
+        let gate = Arc::new(Gate { answer: Mutex::new(Approval::Wait), asked: Mutex::new(Vec::new()) });
+        host.spawn(gate.clone());
+        let mut client = Client::connect(ClientConfig {
+            host: host.local_addr().unwrap(),
+            codec: Codec::H264,
+            bitrate_kbps: 20_000,
+            fec_percent: 10,
+            mode: None,
+            arrangement: Default::default(),
+            audio: false,
+            mute_mac: false,
+            name: "Trygve's PC".into(),
+            os: Os::Windows,
+        })
+        .unwrap();
+
+        // Asked about, with the viewer's name and OS; told to wait, not started.
+        let mut events = Vec::new();
+        poll_until(&mut client, &mut events, |e| e.iter().any(|e| matches!(e, ClientEvent::Waiting)));
+        assert!(events.iter().any(|e| matches!(e, ClientEvent::Waiting)), "never told to wait");
+        assert!(!client.started());
+        let asked = gate.asked.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((asked.name.as_str(), asked.os), ("Trygve's PC", Os::Windows));
+        assert!(host.viewer().is_none());
+
+        // Allowed: it starts by itself (it keeps saying hello), and learns the host's name.
+        *gate.answer.lock().unwrap() = Approval::Allow;
+        poll_until(&mut client, &mut events, |e| e.iter().any(|e| matches!(e, ClientEvent::Started { .. })));
+        let started = events.iter().find_map(|e| match e {
+            ClientEvent::Started { host, host_os, .. } => Some((host.clone(), *host_os)),
+            _ => None,
+        });
+        assert_eq!(started, Some(("Office Mac".to_string(), Os::this())));
+        assert_eq!(host.viewer().map(|v| v.name), Some("Trygve's PC".to_string()));
+
+        // Sent away, and not let back in.
+        *gate.answer.lock().unwrap() = Approval::Deny("Not now".into());
+        events.clear();
+        host.disconnect("Disconnected by the other side");
+        poll_until(&mut client, &mut events, |e| {
+            e.iter().any(|e| matches!(e, ClientEvent::Ended(w) if w == "Not now"))
+        });
+        let ended: Vec<String> =
+            events.iter().filter_map(|e| if let ClientEvent::Ended(w) = e { Some(w.clone()) } else { None }).collect();
+        assert_eq!(ended.first().map(String::as_str), Some("Disconnected by the other side"));
+        assert!(ended.iter().any(|w| w == "Not now"), "{ended:?}");
+        assert!(!client.started());
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < deadline {
+            client.poll(&mut |_| {});
+        }
+        assert!(host.viewer().is_none());
     }
 }

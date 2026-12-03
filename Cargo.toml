@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/proto", "crates/client-win", "crates/host-mac", "tools/test-sender"]
+members = ["crates/proto", "crates/app", "tools/test-sender"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/TrygveDev/macbridge"
+repository = "https://github.com/TrygveDev/deskbridge"
 
 [workspace.dependencies]
 proto = { path = "crates/proto" }

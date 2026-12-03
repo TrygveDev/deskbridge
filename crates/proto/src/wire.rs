@@ -3,7 +3,7 @@
 //! Video frames travel as shards (see `video`); everything else is a `Control` message.
 //! Datagrams stay under `MAX_DATAGRAM` so they fit Tailscale's 1280-byte MTU unfragmented.
 
-pub const PROTOCOL_VERSION: u8 = 4;
+pub const PROTOCOL_VERSION: u8 = 5;
 pub const DEFAULT_PORT: u16 = 47_900;
 
 /// Largest datagram sent. Tailscale's interface MTU is 1280: minus the IPv6 (40) and UDP (8)
@@ -188,12 +188,59 @@ pub const BUTTON_MIDDLE: u8 = 2;
 pub const BUTTON_BACK: u8 = 3;
 pub const BUTTON_FORWARD: u8 = 4;
 
-/// Keyboard and mouse, PC → Mac. Positions are on the streamed picture, 0..=65535 left to
-/// right and top to bottom, so they mean the same whatever the window's size.
+/// The operating system at either end, so each can adapt (keyboard layout, labels).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Os {
+    #[default]
+    Other = 0,
+    Windows = 1,
+    MacOs = 2,
+    Linux = 3,
+}
+
+impl Os {
+    pub fn from_u8(v: u8) -> Os {
+        match v {
+            1 => Os::Windows,
+            2 => Os::MacOs,
+            3 => Os::Linux,
+            _ => Os::Other,
+        }
+    }
+
+    /// The OS this was built for.
+    pub fn this() -> Os {
+        if cfg!(windows) {
+            Os::Windows
+        } else if cfg!(target_os = "macos") {
+            Os::MacOs
+        } else if cfg!(target_os = "linux") {
+            Os::Linux
+        } else {
+            Os::Other
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Os::Windows => "Windows",
+            Os::MacOs => "macOS",
+            Os::Linux => "Linux",
+            Os::Other => "computer",
+        }
+    }
+}
+
+/// A device's name on the wire: at most this many bytes.
+pub const MAX_NAME: usize = 64;
+
+/// Keyboard and mouse, viewer → host. Positions are on the streamed picture, 0..=65535 left
+/// to right and top to bottom, so they mean the same whatever the window's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputEvent {
-    /// A key, as a macOS virtual key code (kVK_*): the PC maps its keys, the Mac's keyboard
-    /// layout then makes the characters. `repeat`: held down (the PC's key repeat).
+    /// A key, as a USB HID usage (see `keys`): where the key is, not what it types; the
+    /// host's keyboard layout makes the characters. `repeat`: held down (the viewer's key
+    /// repeat).
     Key { code: u16, down: bool, repeat: bool },
     Button { button: u8, down: bool, x: u16, y: u16 },
     /// Wheel movement in Windows units: 120 is one notch. Positive `dy` is away from you
@@ -212,9 +259,23 @@ const E_RELEASE: u8 = 4;
 pub enum Control {
     /// Client → host, repeated until `StreamStart` answers: start streaming to me.
     /// `mode` is the one wanted, if any (else the host's default).
-    Hello { version: u8, codec: Codec, bitrate_kbps: u32, fec_percent: u8, mode: Option<Mode>, arrangement: Arrangement },
+    /// `name` and `os` are the viewer's, for the host's "allow?" question.
+    Hello {
+        version: u8,
+        codec: Codec,
+        bitrate_kbps: u32,
+        fec_percent: u8,
+        mode: Option<Mode>,
+        arrangement: Arrangement,
+        name: String,
+        os: Os,
+    },
     /// Host → client: the stream that's coming; its shards carry `generation`.
-    StreamStart { generation: u8, codec: Codec, mode: Mode, bitrate_kbps: u32 },
+    /// `name` and `os` are the host's.
+    StreamStart { generation: u8, codec: Codec, mode: Mode, bitrate_kbps: u32, name: String, os: Os },
+    /// Host → client, in answer to a hello: someone at the host is being asked whether to let
+    /// this viewer in. Keep saying hello.
+    Waiting,
     /// Host → client: the modes that can be picked, for the mode menu.
     Modes { current: Mode, modes: Vec<Mode> },
     /// Client → host: switch to this mode (answered by a new `StreamStart`).
@@ -273,6 +334,7 @@ const C_AUDIO: u8 = 16;
 const C_SET_ARRANGEMENT: u8 = 17;
 const C_CLIPBOARD: u8 = 18;
 const C_CLIPBOARD_ACK: u8 = 19;
+const C_WAITING: u8 = 20;
 
 fn put_mode(out: &mut Vec<u8>, m: &Mode) {
     out.extend_from_slice(&m.width.to_le_bytes());
@@ -304,6 +366,15 @@ fn put_event(out: &mut Vec<u8>, e: &InputEvent) {
     }
 }
 
+fn put_name(out: &mut Vec<u8>, name: &str) {
+    let mut n = name.len().min(MAX_NAME);
+    while !name.is_char_boundary(n) {
+        n -= 1;
+    }
+    out.push(n as u8);
+    out.extend_from_slice(&name.as_bytes()[..n]);
+}
+
 struct Reader<'a> {
     buf: &'a [u8],
     at: usize,
@@ -318,6 +389,11 @@ impl<'a> Reader<'a> {
     fn u8(&mut self) -> Option<u8> {
         Some(self.take(1)?[0])
     }
+    fn name(&mut self) -> Option<String> {
+        let n = self.u8()? as usize;
+        Some(String::from_utf8_lossy(self.take(n)?).into_owned())
+    }
+
     fn u16(&mut self) -> Option<u16> {
         Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
     }
@@ -355,7 +431,7 @@ impl Control {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = vec![KIND_CONTROL];
         match self {
-            Control::Hello { version, codec, bitrate_kbps, fec_percent, mode, arrangement } => {
+            Control::Hello { version, codec, bitrate_kbps, fec_percent, mode, arrangement, name, os } => {
                 out.push(C_HELLO);
                 out.push(*version);
                 out.push(*codec as u8);
@@ -369,14 +445,19 @@ impl Control {
                     None => out.push(0),
                 }
                 out.push(*arrangement as u8);
+                out.push(*os as u8);
+                put_name(&mut out, name);
             }
-            Control::StreamStart { generation, codec, mode, bitrate_kbps } => {
+            Control::StreamStart { generation, codec, mode, bitrate_kbps, name, os } => {
                 out.push(C_STREAM_START);
                 out.push(*generation);
                 out.push(*codec as u8);
                 put_mode(&mut out, mode);
                 out.extend_from_slice(&bitrate_kbps.to_le_bytes());
+                out.push(*os as u8);
+                put_name(&mut out, name);
             }
+            Control::Waiting => out.push(C_WAITING),
             Control::Modes { current, modes } => {
                 out.push(C_MODES);
                 put_mode(&mut out, current);
@@ -483,14 +564,19 @@ impl Control {
                 let fec_percent = r.u8()?;
                 let mode = if r.u8()? != 0 { Some(r.mode()?) } else { None };
                 let arrangement = Arrangement::from_u8(r.u8()?)?;
-                Control::Hello { version, codec, bitrate_kbps, fec_percent, mode, arrangement }
+                let os = Os::from_u8(r.u8()?);
+                let name = r.name()?;
+                Control::Hello { version, codec, bitrate_kbps, fec_percent, mode, arrangement, name, os }
             }
             C_STREAM_START => Control::StreamStart {
                 generation: r.u8()?,
                 codec: Codec::from_u8(r.u8()?)?,
                 mode: r.mode()?,
                 bitrate_kbps: r.u32()?,
+                os: Os::from_u8(r.u8()?),
+                name: r.name()?,
             },
+            C_WAITING => Control::Waiting,
             C_MODES => {
                 let current = r.mode()?;
                 let n = r.u8()? as usize;
@@ -558,6 +644,8 @@ mod tests {
                 fec_percent: 10,
                 mode: Some(mode),
                 arrangement: Arrangement::Main,
+                name: "Trygve's PC".into(),
+                os: Os::Windows,
             },
             Control::Hello {
                 version: 1,
@@ -566,8 +654,11 @@ mod tests {
                 fec_percent: 0,
                 mode: None,
                 arrangement: Arrangement::Mirror,
+                name: String::new(),
+                os: Os::Other,
             },
-            Control::StreamStart { generation: 7, codec: Codec::Hevc, mode, bitrate_kbps: 80_000 },
+            Control::StreamStart { generation: 7, codec: Codec::Hevc, mode, bitrate_kbps: 80_000, name: "MacBook Air".into(), os: Os::MacOs },
+            Control::Waiting,
             Control::Modes { current: mode, modes: vec![mode, Mode::new(1920, 1080, 60)] },
             Control::SetMode(mode),
             Control::SetBitrate(30_000),

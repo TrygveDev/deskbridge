@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::audio::AudioPacketizer;
 use crate::clipboard::ClipboardSync;
 use crate::video::Packetizer;
-use crate::wire::{Arrangement, CURSOR_CHUNK, Codec, Control, InputEvent, MAX_DATAGRAM, Mode, PROTOCOL_VERSION};
+use crate::wire::{Arrangement, Os, CURSOR_CHUNK, Codec, Control, InputEvent, MAX_DATAGRAM, Mode, PROTOCOL_VERSION};
 
 /// Video is paced: a frame sent in one burst overflows a queue on the way (the Mac's
 /// network stack, Tailscale's tunnel, the Wi-Fi). Over Wi-Fi a keyframe's first 25–60
@@ -44,6 +44,26 @@ pub struct StreamRequest {
     pub mode: Option<Mode>,
     /// How the PC's display sits beside the Mac's screen.
     pub arrangement: Arrangement,
+    /// Who's viewing (their device's name and OS).
+    pub viewer: Peer,
+}
+
+/// A viewer, as its hello says: where from, its name and OS.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Peer {
+    pub addr: SocketAddr,
+    pub name: String,
+    pub os: Os,
+}
+
+/// Whether a viewer may in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Approval {
+    Allow,
+    /// Not decided yet (someone is being asked): it's told to wait, and asks again.
+    Wait,
+    /// No, and why (the viewer shows it).
+    Deny(String),
 }
 
 #[derive(Clone, Debug)]
@@ -56,6 +76,11 @@ pub struct StreamInfo {
 
 /// What the host app does when the client asks for something. Called on the session's thread.
 pub trait HostHandler: Send + Sync + 'static {
+    /// A viewer that isn't connected says hello: let it in? Asked again with each hello (twice
+    /// a second) while the answer is `Wait`. By default everyone on the network may.
+    fn approve(&self, _viewer: &Peer) -> Approval {
+        Approval::Allow
+    }
     /// Start streaming as asked, or restart if already streaming (a new mode). Frames then go
     /// to `HostSession::send_frame`; the first must be a keyframe.
     fn start(&self, req: &StreamRequest) -> Result<StreamInfo, String>;
@@ -97,6 +122,11 @@ struct State {
     audio_packets: AudioPacketizer,
     /// Text copied on either side, on its way.
     clipboard: ClipboardSync,
+    /// This host's name, for viewers' title bars.
+    name: String,
+    /// The viewer connected now, and whether the host's user asked to let it go.
+    viewer: Option<Peer>,
+    kick: bool,
 }
 
 struct Inner {
@@ -341,6 +371,9 @@ impl HostSession {
             audio: (false, false),
             audio_packets: AudioPacketizer::new(),
             clipboard: ClipboardSync::new(),
+            name: String::new(),
+            viewer: None,
+            kick: false,
         };
         let inner = Inner {
             socket,
@@ -374,6 +407,29 @@ impl HostSession {
     }
 
     /// Whether a client is connected and streaming.
+    /// This host's name, as viewers show it.
+    pub fn set_name(&self, name: &str) {
+        self.inner.state.lock().unwrap().name = name.to_string();
+    }
+
+    /// The viewer connected now, if any.
+    pub fn viewer(&self) -> Option<Peer> {
+        self.inner.state.lock().unwrap().viewer.clone()
+    }
+
+    /// Ends the session with the connected viewer, telling it `why`. (It will say hello
+    /// again: `approve` decides then.)
+    pub fn disconnect(&self, why: &str) {
+        let to = {
+            let mut s = self.inner.state.lock().unwrap();
+            s.kick = s.client.is_some();
+            s.client
+        };
+        if let Some(to) = to {
+            self.send_to(&Control::Bye(why.to_string()), to);
+        }
+    }
+
     pub fn streaming(&self) -> bool {
         self.inner.state.lock().unwrap().started.is_some()
     }
@@ -493,6 +549,8 @@ impl HostSession {
             let mut s = self.inner.state.lock().unwrap();
             s.client = None;
             s.started = None;
+            s.viewer = None;
+            s.kick = false;
             s.audio = (false, false);
             s.audio_packets.reset();
             s.clipboard.reset();
@@ -514,7 +572,7 @@ impl HostSession {
                 if gone {
                     eprintln!("client {:?} timed out", s.client);
                 }
-                gone
+                gone || s.kick
             };
             if timed_out {
                 self.client_gone(&*handler);
@@ -548,13 +606,32 @@ impl HostSession {
             s.client
         };
         match msg {
-            Control::Hello { version, codec, bitrate_kbps, fec_percent, mode, arrangement } => {
+            Control::Hello { version, codec, bitrate_kbps, fec_percent, mode, arrangement, name, os } => {
                 if version != PROTOCOL_VERSION {
-                    let why = format!("version mismatch: host {PROTOCOL_VERSION}, client {version}");
+                    let why = if version < PROTOCOL_VERSION {
+                        "This computer runs a newer Deskbridge: update the app you connect from".to_string()
+                    } else {
+                        "That computer runs an older Deskbridge: update it".to_string()
+                    };
                     self.send_to(&Control::Bye(why), from);
                     return;
                 }
-                let req = StreamRequest { codec, bitrate_kbps, mode, arrangement };
+                let viewer = Peer { addr: from, name, os };
+                // A viewer that isn't the one connected now has to be let in.
+                if current != Some(from) {
+                    match handler.approve(&viewer) {
+                        Approval::Allow => {}
+                        Approval::Wait => {
+                            self.send_to(&Control::Waiting, from);
+                            return;
+                        }
+                        Approval::Deny(why) => {
+                            self.send_to(&Control::Bye(why), from);
+                            return;
+                        }
+                    }
+                }
+                let req = StreamRequest { codec, bitrate_kbps, mode, arrangement, viewer: viewer.clone() };
                 {
                     let mut s = self.inner.state.lock().unwrap();
                     // The same client repeating itself (its hello crossed our answer): answer again.
@@ -569,6 +646,7 @@ impl HostSession {
                         eprintln!("new client {from} replaces {current:?}");
                     }
                     s.client = Some(from);
+                    s.viewer = Some(viewer);
                     s.last_seen = now;
                     s.fec_percent = fec_percent.min(100);
                 }
@@ -576,7 +654,9 @@ impl HostSession {
             }
             // Not our client. If there's none (this host restarted, say), tell it, so it says
             // hello again: our pongs would otherwise keep it thinking the stream is alive.
-            Control::Heartbeat if current.is_none() => self.send_to(&Control::Bye("The Mac restarted".into()), from),
+            Control::Heartbeat if current.is_none() => {
+                self.send_to(&Control::Bye("The other computer restarted".into()), from)
+            }
             _ if current != Some(from) => {}
             Control::SetMode(mode) => {
                 let req = {
@@ -660,6 +740,7 @@ impl HostSession {
             Control::Heartbeat | Control::Ping { .. } => {}
             // Host-to-client messages; a client doesn't send these.
             Control::StreamStart { .. }
+            | Control::Waiting
             | Control::Modes { .. }
             | Control::Pong { .. }
             | Control::InputAck { .. }
@@ -694,6 +775,8 @@ impl HostSession {
                     codec: info.codec,
                     mode: info.mode,
                     bitrate_kbps: req.bitrate_kbps,
+                    name: s.name.clone(),
+                    os: Os::this(),
                 };
                 let modes = Control::Modes { current: info.mode, modes: info.modes };
                 s.started = Some((start.clone(), modes.clone()));
@@ -709,6 +792,7 @@ impl HostSession {
                 self.send_to(&Control::Bye(why), to);
                 let mut s = self.inner.state.lock().unwrap();
                 s.client = None;
+                s.viewer = None;
             }
         }
     }
