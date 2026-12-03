@@ -65,6 +65,14 @@ Remote-desktop apps either send your screen through someone else's servers, or m
 <img src="docs/images/tailscale.png" width="420" alt="The welcome step that checks Tailscale is connected"> <img src="docs/images/approval.png" width="420" alt="The question when someone connects: Allow, Always allow or Deny">
 </div>
 
+### Updates
+
+Deskbridge checks GitHub Releases every few hours and downloads a new version in the background. A bar then offers **Restart to update**. Each download is checked against the release's `SHA256SUMS.txt` before it's installed, and on a Mac, a signed copy only takes an update signed by the same developer. You can turn background downloads off, or check by hand, under **Menu → Check for updates**.
+
+- **Windows:** the installer installs for your account only (no administrator needed), so updates install silently.
+- **macOS:** the new app replaces the old one where it is.
+- **Ubuntu / Debian:** the system asks for your password, then `apt` installs the new package.
+
 ### In the viewer
 
 | | |
@@ -138,6 +146,7 @@ Known limits:
 - **"Waiting for … to accept".** Someone at the other computer has to click **Allow**. Trusted devices skip this.
 - **Black picture from a Mac.** Allow Deskbridge under **System Settings → Privacy & Security → Screen & System Audio Recording**, then reopen it.
 - **Keys or clicks do nothing on a Mac.** Allow Deskbridge under **Accessibility** in the same place.
+- **Nobody can connect to a Windows PC.** If the home window says the firewall may keep others out, click **Allow through firewall**. It adds one rule for Deskbridge, limited to Tailscale addresses.
 
 ## Building from source
 
