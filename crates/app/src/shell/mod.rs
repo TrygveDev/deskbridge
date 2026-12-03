@@ -235,7 +235,8 @@ impl Home {
             self.signing_in = None;
         }
         // Sharing runs while it's on and Tailscale is connected (after a failure, retry now and then).
-        let want = self.settings.sharing && matches!(self.ts, Ts::Running(_)) && self.settings.onboarded;
+        // Demo mode (screenshots) never listens for real.
+        let want = self.settings.sharing && matches!(self.ts, Ts::Running(_)) && self.settings.onboarded && !demo();
         if want
             && self.service.is_none()
             && self.service_error.as_ref().is_none_or(|(_, at)| at.elapsed() > Duration::from_secs(10))
@@ -622,4 +623,9 @@ fn os_icon(os: &str) -> &'static str {
 
 fn this_os() -> &'static str {
     Os::this().name()
+}
+
+/// Made-up devices and states for screenshots (`DESKBRIDGE_DEMO`); nothing real is shared.
+fn demo() -> bool {
+    std::env::var_os("DESKBRIDGE_DEMO").is_some()
 }

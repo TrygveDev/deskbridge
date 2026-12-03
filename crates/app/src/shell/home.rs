@@ -36,6 +36,9 @@ impl Home {
             (_, _, Ts::NotInstalled | Ts::Stopped | Ts::NeedsLogin { .. }) => (ui::AMBER, "Tailscale isn't connected".into()),
             (Some(_), _, _) if viewing.is_some() => (ui::RED, format!("{} is viewing this computer", viewing.as_ref().unwrap().0)),
             (Some(_), _, _) => (ui::GREEN, "Ready: your devices can ask to connect".into()),
+            (None, _, _) if super::demo() && self.settings.sharing && self.settings.onboarded => {
+                (ui::GREEN, "Ready: your devices can ask to connect".into())
+            }
             (None, Some((e, _)), _) if self.settings.sharing => (ui::RED, e.clone()),
             (None, None, _) if self.settings.sharing && !self.settings.onboarded => {
                 (ui::AMBER, "Finish the welcome steps to start sharing".into())

@@ -91,9 +91,12 @@ impl Render for Approval {
                             .child(ui::body(format!("{name} · {os}"))),
                     ),
             )
-            .child(ui::body(format!(
-                "{name}{owner} wants to see this screen and use its keyboard and mouse. Only allow devices you recognise."
-            )))
+            .child(
+                ui::body(format!(
+                    "{name}{owner} wants to see this screen and use its keyboard and mouse. Only allow devices you recognise."
+                ))
+                .flex_none(),
+            )
             .child(
                 div()
                     .h(px(3.))
@@ -116,7 +119,7 @@ impl Render for Approval {
 }
 
 pub(super) fn open_approval(req: Request, home: WeakEntity<Home>, cx: &mut App) -> Option<WindowHandle<Approval>> {
-    let bounds = Bounds::centered(None, size(px(460.), px(236.)), cx);
+    let bounds = Bounds::centered(None, size(px(460.), px(224.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some("Deskbridge".into()), appears_transparent: false, traffic_light_position: None }),
@@ -186,6 +189,7 @@ impl Render for Banner {
                     .min_w(px(0.))
                     .text_size(px(13.))
                     .text_color(rgb(ui::TEXT))
+                    .truncate()
                     .child(format!("{who} is viewing this computer")),
             )
             .child(ui::button("banner-stop", "Disconnect", true).on_click(cx.listener(|this, _, _, cx| {
@@ -198,7 +202,7 @@ impl Render for Banner {
 pub(super) fn open_banner(name: String, user: String, home: WeakEntity<Home>, cx: &mut App) -> Option<WindowHandle<Banner>> {
     let display = cx.primary_display()?;
     let area = display.bounds();
-    let w = px(480.);
+    let w = px(560.);
     let origin = point(area.origin.x + (area.size.width - w) / 2., area.origin.y + px(12.));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds { origin, size: size(w, px(50.)) })),

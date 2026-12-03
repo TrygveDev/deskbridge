@@ -26,7 +26,8 @@ Remote-desktop apps either send your screen through someone else's servers, or m
 - **You're in control.** Nobody connects without your OK. Tailscale tells you exactly which device and whose it is, and a banner shows while someone is viewing.
 
 <div align="center">
-<img src="docs/images/viewer.png" width="860" alt="A viewer window showing another computer's screen, with the controls pill and the stats overlay">
+<img src="docs/images/viewer.png" width="860" alt="A viewer window with the controls along the bottom and the stats overlay, showing a test stream">
+<br><sub>The viewer with its controls and stats, here playing a test stream from the same PC.</sub>
 </div>
 
 ## Features
@@ -61,7 +62,7 @@ Remote-desktop apps either send your screen through someone else's servers, or m
 5. On the computer you're sitting at: click **Connect** next to it. The other computer asks whether to let you in; click **Allow** there (or **Always allow** for your own devices).
 
 <div align="center">
-<img src="docs/images/welcome.png" width="420" alt="The welcome screen"> <img src="docs/images/approval.png" width="420" alt="The question when someone connects: Allow, Always allow or Deny">
+<img src="docs/images/tailscale.png" width="420" alt="The welcome step that checks Tailscale is connected"> <img src="docs/images/approval.png" width="420" alt="The question when someone connects: Allow, Always allow or Deny">
 </div>
 
 ### In the viewer

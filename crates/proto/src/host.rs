@@ -406,7 +406,6 @@ impl HostSession {
         self.inner.socket.local_addr()
     }
 
-    /// Whether a client is connected and streaming.
     /// This host's name, as viewers show it.
     pub fn set_name(&self, name: &str) {
         self.inner.state.lock().unwrap().name = name.to_string();

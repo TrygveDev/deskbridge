@@ -1,7 +1,7 @@
 //! A stand-in for the Mac: speaks the host protocol and streams what ffmpeg encodes with NVENC
 //! (a moving test pattern by default), so the Windows client can be tested on this PC alone.
 //!
-//!     test-sender [--bind 0.0.0.0:47900] [--source testsrc|desktop] [--loss PERCENT] [--bottleneck MBPS:QUEUE_KB]
+//!     test-sender [--bind 0.0.0.0:47900] [--source testsrc|desktop|lavfi:NAME] [--loss PERCENT] [--bottleneck MBPS:QUEUE_KB] [--name NAME]
 //!                 [--clipboard FILE]   (sends FILE's text to the PC's clipboard 2 s after it connects)
 //!
 //! Then run the client against 127.0.0.1 (or this PC's Tailscale name from another machine).
@@ -42,6 +42,8 @@ const MODES: [Mode; 8] = [
 enum Source {
     TestPattern,
     Desktop,
+    /// Any ffmpeg lavfi source that takes size and rate, e.g. `mandelbrot` or `gradients=speed=0.01`.
+    Lavfi(&'static str),
 }
 
 struct Sender {
@@ -85,6 +87,11 @@ impl HostHandler for Sender {
             }
             Source::Desktop => {
                 cmd.args(["-f", "lavfi", "-i"]).arg(format!("ddagrab=output_idx=0:framerate={}", mode.fps));
+            }
+            Source::Lavfi(name) => {
+                cmd.args(["-re", "-f", "lavfi", "-i"])
+                    .arg(format!("{name}{}size={}x{}:rate={}", if name.contains('=') { ':' } else { '=' }, mode.width, mode.height, mode.fps));
+                cmd.args(["-pix_fmt", "yuv420p"]);
             }
         }
         cmd.args(["-c:v", encoder, "-preset", "p1", "-tune", "ull", "-rc", "cbr", "-zerolatency", "1", "-delay", "0"])
@@ -207,6 +214,7 @@ fn main() {
     let mut loss = 0.0f32;
     let mut bottleneck: Option<(f64, f64)> = None;
     let mut clipboard: Option<String> = None;
+    let mut name = String::from("Test stream");
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -214,10 +222,12 @@ fn main() {
             "--source" => {
                 source = match args.next().as_deref() {
                     Some("desktop") => Source::Desktop,
+                    Some(v) if v.starts_with("lavfi:") => Source::Lavfi(v[6..].to_string().leak()),
                     _ => Source::TestPattern,
                 }
             }
             "--loss" => loss = args.next().and_then(|v| v.parse().ok()).expect("--loss PERCENT"),
+            "--name" => name = args.next().expect("--name NAME"),
             "--clipboard" => {
                 let path = args.next().expect("--clipboard FILE");
                 clipboard = Some(std::fs::read_to_string(&path).expect("read --clipboard FILE"));
@@ -229,13 +239,14 @@ fn main() {
                 bottleneck = Some((m.parse().expect("MBPS"), q.parse().expect("QUEUE_KB")));
             }
             _ => {
-                eprintln!("usage: test-sender [--bind IP:PORT] [--source testsrc|desktop] [--loss PERCENT] [--bottleneck MBPS:QUEUE_KB]");
+                eprintln!("usage: test-sender [--bind IP:PORT] [--source testsrc|desktop|lavfi:NAME] [--loss PERCENT] [--bottleneck MBPS:QUEUE_KB]");
                 std::process::exit(2);
             }
         }
     }
     let session = HostSession::bind(bind, clock).expect("bind");
     session.simulate_loss(loss);
+    session.set_name(&name);
     if let Some(text) = clipboard {
         let s = session.clone();
         std::thread::spawn(move || {
