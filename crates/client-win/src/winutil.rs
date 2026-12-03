@@ -12,8 +12,8 @@ use proto::client::CursorImage;
 use proto::wire::{BUTTON_BACK, BUTTON_FORWARD, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, HBITMAP,
-    ScreenToClient,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
+    GetMonitorInfoW, HBITMAP, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
 };
 use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
@@ -39,6 +39,9 @@ static CURSOR: AtomicIsize = AtomicIsize::new(0);
 /// The Mac draws the pointer into the picture: no pointer of ours over it.
 static CURSOR_IN_VIDEO: AtomicBool = AtomicBool::new(false);
 const WM_APP_CURSOR: u32 = WM_APP + 1;
+/// The picture's width and height (0 before the first stream): the window keeps that shape.
+static ASPECT: [AtomicI32; 2] = [const { AtomicI32::new(0) }; 2];
+const WM_APP_ASPECT: u32 = WM_APP + 2;
 
 pub fn hwnd(window: &gpui::Window) -> Option<HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -118,11 +121,96 @@ pub fn install(hwnd: HWND) {
     HWND_.store(hwnd.0 as isize, Ordering::Relaxed);
     let prev = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, wndproc as *const () as usize as isize) };
     PREV_PROC.store(prev, Ordering::Relaxed);
+    // A stream may have started before the window was here.
+    if aspect().is_some() {
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_APP_ASPECT, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 /// gpui takes the resize frame away in fullscreen.
 fn is_fullscreen(hwnd: HWND) -> bool {
     unsafe { (GetWindowLongPtrW(hwnd, GWL_STYLE) as u32) & WS_THICKFRAME.0 == 0 }
+}
+
+/// The picture is `width` x `height` from now on: the window takes its shape, and keeps it
+/// while being resized.
+pub fn set_aspect(width: u16, height: u16) {
+    let old = [ASPECT[0].swap(width as i32, Ordering::Relaxed), ASPECT[1].swap(height as i32, Ordering::Relaxed)];
+    if old != [width as i32, height as i32] {
+        let h = HWND_.load(Ordering::Relaxed);
+        if h != 0 {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(h as _)), WM_APP_ASPECT, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+fn aspect() -> Option<(i32, i32)> {
+    let [w, h] = ASPECT.each_ref().map(|a| a.load(Ordering::Relaxed));
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// What the window has beyond its client area (borders), across and down.
+fn frame(hwnd: HWND) -> (i32, i32) {
+    let (mut w, mut c) = (RECT::default(), RECT::default());
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut w);
+        let _ = GetClientRect(hwnd, &mut c);
+    }
+    ((w.right - w.left) - (c.right - c.left), (w.bottom - w.top) - (c.bottom - c.top))
+}
+
+/// Reshapes a window rect being dragged by `edge` to the picture's shape: the side dragged
+/// leads, the other follows.
+fn fit_sizing(hwnd: HWND, edge: u32, r: &mut RECT) {
+    let Some((aw, ah)) = aspect() else { return };
+    let (fw, fh) = frame(hwnd);
+    let (cw, ch) = (r.right - r.left - fw, r.bottom - r.top - fh);
+    match edge {
+        WMSZ_TOP | WMSZ_BOTTOM => r.right = r.left + ch * aw / ah + fw,
+        _ => {
+            let h = cw * ah / aw + fh;
+            if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+                r.top = r.bottom - h;
+            } else {
+                r.bottom = r.top + h;
+            }
+        }
+    }
+}
+
+/// Gives the window the picture's shape, keeping its width (or, if that's too tall for the
+/// screen, its height) and its top-left corner.
+fn fit_window(hwnd: HWND) {
+    let Some((aw, ah)) = aspect() else { return };
+    unsafe {
+        if is_fullscreen(hwnd) || IsZoomed(hwnd).as_bool() {
+            return;
+        }
+        let (fw, fh) = frame(hwnd);
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return;
+        }
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let room = if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            info.rcWork.bottom - info.rcWork.top
+        } else {
+            i32::MAX
+        };
+        let mut cw = r.right - r.left - fw;
+        let mut ch = cw * ah / aw;
+        if ch + fh > room {
+            ch = room - fh;
+            cw = ch * aw / ah;
+        }
+        if (cw + fw, ch + fh) != (r.right - r.left, r.bottom - r.top) {
+            let _ = SetWindowPos(hwnd, None, 0, 0, cw + fw, ch + fh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
 }
 
 fn client_point(lparam: LPARAM) -> (i32, i32) {
@@ -249,6 +337,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     apply_cursor();
                     return LRESULT(1);
                 }
+            }
+            WM_SIZING if lparam.0 != 0 && !is_fullscreen(hwnd) => {
+                let _ = CallWindowProcW(prev, hwnd, msg, wparam, lparam);
+                fit_sizing(hwnd, wparam.0 as u32, &mut *(lparam.0 as *mut RECT));
+                return LRESULT(1);
+            }
+            WM_APP_ASPECT => {
+                fit_window(hwnd);
+                return LRESULT(0);
             }
             WM_APP_CURSOR => {
                 rebuild_cursor();

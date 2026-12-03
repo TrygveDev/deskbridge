@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::AudioPacketizer;
 use crate::video::Packetizer;
-use crate::wire::{CURSOR_CHUNK, Codec, Control, InputEvent, MAX_DATAGRAM, Mode, PROTOCOL_VERSION};
+use crate::wire::{Arrangement, CURSOR_CHUNK, Codec, Control, InputEvent, MAX_DATAGRAM, Mode, PROTOCOL_VERSION};
 
 /// A client that's been silent this long is gone.
 pub const CLIENT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -19,6 +19,8 @@ pub struct StreamRequest {
     pub bitrate_kbps: u32,
     /// The mode wanted, or None for the host's default.
     pub mode: Option<Mode>,
+    /// How the PC's display sits beside the Mac's screen.
+    pub arrangement: Arrangement,
 }
 
 #[derive(Clone, Debug)]
@@ -254,13 +256,13 @@ impl HostSession {
             s.client
         };
         match msg {
-            Control::Hello { version, codec, bitrate_kbps, fec_percent, mode } => {
+            Control::Hello { version, codec, bitrate_kbps, fec_percent, mode, arrangement } => {
                 if version != PROTOCOL_VERSION {
                     let why = format!("version mismatch: host {PROTOCOL_VERSION}, client {version}");
                     self.send_to(&Control::Bye(why), from);
                     return;
                 }
-                let req = StreamRequest { codec, bitrate_kbps, mode };
+                let req = StreamRequest { codec, bitrate_kbps, mode, arrangement };
                 {
                     let mut s = self.inner.state.lock().unwrap();
                     // The same client repeating itself (its hello crossed our answer): answer again.
@@ -285,6 +287,15 @@ impl HostSession {
                 let req = {
                     let s = self.inner.state.lock().unwrap();
                     s.request.clone().map(|r| StreamRequest { mode: Some(mode), ..r })
+                };
+                if let Some(req) = req {
+                    self.start(req, from, handler);
+                }
+            }
+            Control::SetArrangement(arrangement) => {
+                let req = {
+                    let s = self.inner.state.lock().unwrap();
+                    s.request.clone().filter(|r| r.arrangement != arrangement).map(|r| StreamRequest { arrangement, ..r })
                 };
                 if let Some(req) = req {
                     self.start(req, from, handler);

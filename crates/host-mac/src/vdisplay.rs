@@ -1,7 +1,6 @@
 //! A virtual display: to macOS, a monitor plugged in at whatever size and refresh rate the PC
-//! asks for. The desktop extends onto it (arrange it in System Settings › Displays; macOS
-//! remembers where, since it always has the same identity), and that display is what gets
-//! streamed.
+//! asks for. That display is what gets streamed. The Mac's own screen mirrors it (one desktop,
+//! on both), or it sits beside the Mac's screen, as the PC asks.
 //!
 //! This is CoreGraphics' CGVirtualDisplay, which apps like DeskPad and BetterDisplay use. It's
 //! not public API, so it's called through the Objective-C runtime by name, and checked at
@@ -17,10 +16,14 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::sel;
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType, CGSize};
 use objc2_core_graphics::{
-    CGDirectDisplayID, CGDisplayCopyAllDisplayModes, CGDisplayCopyDisplayMode, CGDisplayMode, CGDisplaySetDisplayMode,
-    kCGDisplayShowDuplicateLowResolutionModes,
+    CGBeginDisplayConfiguration, CGCancelDisplayConfiguration, CGCompleteDisplayConfiguration,
+    CGConfigureDisplayMirrorOfDisplay, CGConfigureDisplayOrigin, CGConfigureOption, CGDirectDisplayID,
+    CGDisplayBounds, CGDisplayConfigRef, CGDisplayCopyAllDisplayModes, CGDisplayCopyDisplayMode,
+    CGDisplayMirrorsDisplay, CGDisplayMode, CGDisplaySetDisplayMode, CGError, CGMainDisplayID,
+    kCGDisplayShowDuplicateLowResolutionModes, kCGNullDirectDisplay,
 };
 use objc2_foundation::{NSArray, NSString};
+use proto::Arrangement;
 
 type Id = *mut AnyObject;
 
@@ -153,6 +156,96 @@ impl VirtualDisplay {
             return settle_elsewhere(self.id, width, pw as u32, hz);
         }
         settle(self.id, width as usize, pw as usize, hz as f64)
+    }
+}
+
+impl VirtualDisplay {
+    /// Arranges this display and the Mac's own `screen` as asked: mirrored (one desktop, on
+    /// both), side by side, or side by side with this one the main display.
+    pub fn arrange(&self, screen: CGDirectDisplayID, how: Arrangement) -> Result<(), String> {
+        if arranged(screen, self.id, how) {
+            return Ok(());
+        }
+        if configure(screen, self.id, how).is_ok() && settled(screen, self.id, how) {
+            return Ok(());
+        }
+        // Like its modes, the owner may not get to arrange its display: then another process does.
+        let exe = std::env::current_exe().map_err(|e| format!("can't find this program to arrange: {e}"))?;
+        let out = std::process::Command::new(exe)
+            .args(["--arrange", &(how as u8).to_string(), &screen.to_string(), &self.id.to_string()])
+            .output()
+            .map_err(|e| format!("can't arrange the displays: {e}"))?;
+        if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+    }
+}
+
+/// Whether `screen` and the virtual display `vd` are arranged `how` already.
+fn arranged(screen: CGDirectDisplayID, vd: CGDirectDisplayID, how: Arrangement) -> bool {
+    let mirrored = CGDisplayMirrorsDisplay(screen) == vd;
+    match how {
+        Arrangement::Mirror => mirrored,
+        // Wherever the user put it in System Settings, as long as the Mac's screen is main.
+        Arrangement::Extend => !mirrored && CGMainDisplayID() == screen,
+        Arrangement::Main => !mirrored && CGMainDisplayID() == vd,
+    }
+}
+
+/// Asks macOS to arrange the displays `how`, for this login session.
+fn configure(screen: CGDirectDisplayID, vd: CGDirectDisplayID, how: Arrangement) -> Result<(), String> {
+    let mut config: CGDisplayConfigRef = std::ptr::null_mut();
+    let check = |e: CGError, what: &str| if e == CGError::Success { Ok(()) } else { Err(format!("{what} failed ({e:?})")) };
+    unsafe {
+        check(CGBeginDisplayConfiguration(&mut config), "starting a display change")?;
+        let steps = || -> Result<(), String> {
+            if how == Arrangement::Mirror {
+                return check(CGConfigureDisplayMirrorOfDisplay(config, screen, vd), "mirroring");
+            }
+            check(CGConfigureDisplayMirrorOfDisplay(config, screen, kCGNullDirectDisplay), "unmirroring")?;
+            // The main display is the one at 0,0; the other goes beside it (macOS closes any
+            // gap or overlap).
+            let width = |d| CGDisplayBounds(d).size.width as i32;
+            let (main, other, x) =
+                if how == Arrangement::Main { (vd, screen, -width(screen)) } else { (screen, vd, width(screen)) };
+            check(CGConfigureDisplayOrigin(config, main, 0, 0), "placing the displays")?;
+            check(CGConfigureDisplayOrigin(config, other, x, 0), "placing the displays")
+        };
+        if let Err(e) = steps() {
+            CGCancelDisplayConfiguration(config);
+            return Err(e);
+        }
+        check(CGCompleteDisplayConfiguration(config, CGConfigureOption::ForSession), "arranging the displays")
+    }
+}
+
+/// Waits up to two seconds for the arrangement to take.
+fn settled(screen: CGDirectDisplayID, vd: CGDirectDisplayID, how: Arrangement) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        if arranged(screen, vd, how) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+/// `macbridge-host --arrange HOW SCREEN DISPLAY`: run by `arrange`.
+pub fn arrange_main(args: &[String]) -> i32 {
+    let n: Vec<u32> = args.iter().filter_map(|a| a.parse().ok()).collect();
+    let (&[_, screen, vd], Some(how)) = (&n[..], n.first().and_then(|&h| Arrangement::from_u8(h as u8))) else {
+        eprintln!("usage: macbridge-host --arrange HOW SCREEN DISPLAY");
+        return 2;
+    };
+    match configure(screen, vd, how) {
+        Ok(()) if settled(screen, vd, how) => 0,
+        Ok(()) => {
+            eprintln!("macOS didn't arrange the displays as asked");
+            1
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
     }
 }
 

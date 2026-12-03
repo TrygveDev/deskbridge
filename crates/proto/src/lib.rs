@@ -13,7 +13,7 @@ pub mod net;
 pub mod video;
 pub mod wire;
 
-pub use wire::{Codec, Control, DEFAULT_PORT, InputEvent, Mode};
+pub use wire::{Arrangement, Codec, Control, DEFAULT_PORT, InputEvent, Mode};
 
 #[cfg(test)]
 mod session_tests {
@@ -24,7 +24,7 @@ mod session_tests {
     use crate::client::{Client, ClientConfig, ClientEvent};
     use crate::clock::MonoClock;
     use crate::host::{HostHandler, HostSession, StreamInfo, StreamRequest};
-    use crate::wire::{Codec, InputEvent, Mode};
+    use crate::wire::{Arrangement, Codec, InputEvent, Mode};
 
     #[derive(Default)]
     struct Fake {
@@ -69,6 +69,7 @@ mod session_tests {
             bitrate_kbps: 20_000,
             fec_percent: 10,
             mode: None,
+            arrangement: Default::default(),
             audio: true,
             mute_mac: false,
         })
@@ -116,6 +117,22 @@ mod session_tests {
         assert_eq!(restarted, Some(Mode::new(1280, 720, 60)));
         assert_eq!(fake.starts.lock().unwrap().last().unwrap().mode, Some(Mode::new(1280, 720, 60)));
 
+        // Changing how the displays are arranged restarts it too, in the same mode.
+        assert_eq!(fake.starts.lock().unwrap().last().unwrap().arrangement, Arrangement::Mirror);
+        client.set_arrangement(Arrangement::Main);
+        let mut restarted = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while restarted.is_none() && Instant::now() < deadline {
+            client.poll(&mut |e| {
+                if let ClientEvent::Started { mode, .. } = e {
+                    restarted = Some(mode)
+                }
+            });
+        }
+        assert_eq!(restarted, Some(Mode::new(1280, 720, 60)));
+        let last = fake.starts.lock().unwrap().last().unwrap().clone();
+        assert_eq!((last.arrangement, last.mode), (Arrangement::Main, Some(Mode::new(1280, 720, 60))));
+
         // The clock estimate exists and is sane on one machine.
         let deadline = Instant::now() + Duration::from_secs(2);
         while client.stats().min_rtt_us.is_none() && Instant::now() < deadline {
@@ -136,6 +153,7 @@ mod session_tests {
             bitrate_kbps: 20_000,
             fec_percent: 10,
             mode: None,
+            arrangement: Default::default(),
             audio: true,
             mute_mac: true,
         })

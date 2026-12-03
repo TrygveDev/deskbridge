@@ -1,8 +1,8 @@
 # macbridge
 
-Your Mac on your PC's monitor, as if it were docked. The Mac gets an extended display that streams over Tailscale (Wi-Fi) to a borderless window or fullscreen on Windows. The PC's keyboard and mouse drive the Mac, and the Mac's sound plays in the PC's headset, all with as little delay as possible. See [PLAN.md](PLAN.md) for the design and the phases.
+Your Mac on your PC's monitor, as if it were docked. The Mac gets a virtual display at your monitor's size (mirrored on its own screen, or beside it), streamed over Tailscale (Wi-Fi) to a borderless window or fullscreen on Windows. The PC's keyboard and mouse drive the Mac, and the Mac's sound plays in the PC's headset, all with as little delay as possible. See [PLAN.md](PLAN.md) for the design and the phases.
 
-**Status: MVP.** Video, keyboard and mouse, sound, and the extended display are built. The Windows app is tested end to end with the test sender; the Mac side compiles but hasn't been run on a real Mac yet, so expect rough edges there.
+**Status: MVP.** Video, keyboard and mouse, sound, and the virtual display are built. The Windows app is tested end to end with the test sender; the Mac side compiles but hasn't been run on a real Mac yet, so expect rough edges there.
 
 ## Run it
 
@@ -50,7 +50,7 @@ While the picture streams, the mouse and keyboard belong to the Mac:
 | --- | --- |
 | ═ | Drag to move the window. Not in fullscreen. |
 | ● name · ms | The connection. Green is direct; amber is connecting, or going through a Tailscale relay (slower); red is not connected. The number is the network round trip. |
-| `2560×1440 · 120 ˄` | **Resolution menu.** The extended display at 2560×1440 (60, 120 or 240 Hz, or HiDPI for sharper text), 1920×1080 or 4K. You can also mirror the Mac's built-in screen. It changes live. |
+| `2560×1440 · 120 ˄` | **Resolution menu.** At the top, how the Mac's own screen relates to this one: **Mirror** (both show the same), **Extend** (a second screen beside the Mac's), or **Extend, main here** (menu bar and Dock on the PC). Below, the size: 2560×1440 (60, 120 or 240 Hz, or HiDPI for sharper text), 1920×1080 or 4K, or the Mac's built-in screen at its own size. Both change live, and the window keeps the picture's shape when you resize it. |
 | `60 Mbps · HEVC ˄` | Bitrate (20–200 Mbps) and codec (HEVC, or H.264 if HEVC stutters). |
 | STATS | Frame rate, latency, round trip, decode time, bitrate, lost/repaired frames, and the sound buffer. |
 | ⚙ | Which Mac, open in fullscreen, keyboard layout, sound on/off, and muting the Mac's speakers. |
@@ -74,7 +74,7 @@ cargo run -p client-win -- --host 127.0.0.1 --stats
 ## How it works
 
 - **Mac (`crates/host-mac`):**
-  - A `CGVirtualDisplay` gives the PC a display of its own.
+  - A `CGVirtualDisplay` at the PC monitor's size, which the Mac's own screen mirrors or sits beside.
   - ScreenCaptureKit captures it as NV12 frames, which go straight into the VideoToolbox hardware encoder. The encoder runs in real time, with no B-frames, low-latency rate control and keyframes on request.
   - The Mac's sound comes from the same capture, as 16-bit PCM.
   - The PC's input is replayed as Quartz events.
@@ -99,7 +99,8 @@ Measured on an RTX 5080 PC (test sender over loopback, 2560×1440 @ 120):
 ## If something's off on the Mac
 
 - **Keys or clicks do nothing:** Accessibility isn't allowed for the app running the host (your terminal). Allow it and restart the host.
-- **No extended display, only mirroring:** the host prints why. macOS may have refused the virtual display.
+- **Only the Mac's own size is offered:** the host prints why. macOS may have refused the virtual display.
+- **Only the desktop shows, no windows:** the screens are side by side (Extend), so the windows are on the Mac's own screen. Pick **Mirror** in the resolution menu, or drag the windows across. If Mirror doesn't take, the host prints why.
 - **The pointer lags like the picture:** this macOS doesn't share the pointer's shape, so the Mac draws it into the video. `--video-cursor` forces this mode.
 - **No sound on the PC with "Mute the Mac's speakers" on:** turn that switch off (and please open an issue). Capture should take the sound before the mute, but that's unverified on macOS 27.
 - **Wrong characters:** the host assumes a Norwegian PC keyboard. With another one, set the Mac's input source to the PC keyboard's layout and run the host with `--pc-keyboard mac`. On an ANSI (US) keyboard, the key left of 1 may come out swapped with the § key.

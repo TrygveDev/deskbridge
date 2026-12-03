@@ -53,7 +53,7 @@ mod app {
         TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, canvas, div, point, px, rgb,
         rgba, size,
     };
-    use proto::{Codec, Mode};
+    use proto::{Arrangement, Codec, Mode};
     use windows::Win32::Foundation::HWND;
 
     use crate::net::{self, Command, Target};
@@ -277,6 +277,13 @@ mod app {
             cx.notify();
         }
 
+        fn pick_arrangement(&mut self, a: Arrangement, cx: &mut Context<Self>) {
+            let _ = self.commands.send(Command::SetArrangement(a));
+            self.settings.arrangement = a as u8;
+            self.settings.save();
+            cx.notify();
+        }
+
         fn pick_bitrate(&mut self, mbps: u32, cx: &mut Context<Self>) {
             let _ = self.commands.send(Command::SetBitrate(mbps * 1000));
             self.settings.bitrate_mbps = mbps;
@@ -323,9 +330,27 @@ mod app {
             if status.modes.is_empty() {
                 return menu.child(ui::header("RESOLUTION ON THE MAC")).child(ui::note("Connect to your Mac to see its modes."));
             }
+            let sized = status.mode.is_none_or(|m| m.extended);
+            menu = menu.child(ui::header("THE MAC'S SCREEN"));
+            for (i, a) in Arrangement::ALL.into_iter().enumerate() {
+                let (text, detail) = match a {
+                    Arrangement::Mirror => ("Mirror", "The Mac's screen shows the same"),
+                    Arrangement::Extend => ("Extend", "A second screen beside the Mac's"),
+                    Arrangement::Main => ("Extend, main here", "Menu bar and Dock on this monitor"),
+                };
+                let checked = sized && self.settings.arrangement() == a;
+                menu = menu.child(
+                    ui::item(("arrangement", i), text.into(), Some(detail.into()), checked, sized)
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick_arrangement(a, cx))),
+                );
+            }
+            if !sized {
+                menu = menu.child(ui::note("Pick a size for this monitor to use these."));
+            }
+            menu = menu.child(ui::rule());
             let groups = [
-                (true, "EXTENDED DISPLAY", "A screen of its own for the Mac, beside its built-in one."),
-                (false, "MIRROR THE BUILT-IN SCREEN", "The Mac's own screen, as it is."),
+                (true, "SIZED FOR THIS MONITOR", "The Mac's desktop at this monitor's size."),
+                (false, "THE MAC'S OWN SIZE", "The Mac's built-in screen as it is."),
             ];
             for (extended, title, note) in groups {
                 let modes: Vec<(usize, Mode)> =
@@ -350,7 +375,7 @@ mod app {
                     );
                 }
             }
-            menu.child(ui::rule()).child(ui::note("Arrange the extended display in the Mac's System Settings › Displays."))
+            menu
         }
 
         fn quality_menu(&self, room: Pixels, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
@@ -747,6 +772,7 @@ mod app {
                 bitrate_kbps: settings.bitrate_mbps * 1000,
                 fec_percent: 10,
                 mode: settings.mode(),
+                arrangement: settings.arrangement(),
                 audio: settings.audio,
                 mute_mac: settings.mute_mac,
             },

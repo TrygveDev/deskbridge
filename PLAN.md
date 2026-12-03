@@ -82,7 +82,7 @@ Phases 1–4 are built as an MVP (2026-12-02). The Windows side is tested on the
    - Everything is let go when the window loses focus.
 3. **Audio (done):** the Mac's sound from ScreenCaptureKit, sent as raw 16-bit PCM in 2.5 ms chunks, each carrying the chunk before it as a spare. On the PC, an adaptive jitter buffer feeds WASAPI. The Mac's speakers are optionally muted.
 4. **Extended display (done):**
-   - A `CGVirtualDisplay`: 2560×1440 at 60/120/240, HiDPI 2560×1440, 1920×1080 and 4K. The built-in screen can still be mirrored.
+   - A `CGVirtualDisplay`: 2560×1440 at 60/120/240, HiDPI 2560×1440, 1920×1080 and 4K. The Mac's own screen mirrors it (default), or it extends the desktop, optionally as the main display. The built-in screen can also be streamed at its own size.
    - The display stays for 15 s after the PC leaves.
 5. **Polish (next):**
    - Adaptive bitrate.

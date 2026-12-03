@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use proto::client::{Client, ClientConfig, ClientEvent, ClientStats};
 use proto::clock::MonoClock;
-use proto::{Codec, DEFAULT_PORT, Mode};
+use proto::{Arrangement, Codec, DEFAULT_PORT, Mode};
 
 use crate::present::{Job, NEED_KEYFRAME};
 use crate::state::{Path, Phase, Shared};
@@ -18,6 +18,8 @@ use crate::tailscale;
 
 pub enum Command {
     SetMode(Mode),
+    /// How the PC's display sits beside the Mac's screen.
+    SetArrangement(Arrangement),
     SetBitrate(u32),
     SetCodec(Codec),
     /// Connect to another Mac (a Tailscale name, or IP[:port]).
@@ -33,6 +35,7 @@ pub struct Target {
     pub bitrate_kbps: u32,
     pub fec_percent: u8,
     pub mode: Option<Mode>,
+    pub arrangement: Arrangement,
     pub audio: bool,
     pub mute_mac: bool,
 }
@@ -95,6 +98,7 @@ fn run(shared: &Shared, mut target: Target, jobs: &Sender<Job>, commands: &Recei
             bitrate_kbps: target.bitrate_kbps,
             fec_percent: target.fec_percent,
             mode: target.mode,
+            arrangement: target.arrangement,
             audio: target.audio,
             mute_mac: target.mute_mac,
         };
@@ -123,6 +127,7 @@ fn wait_for_commands(commands: &Receiver<Command>, target: &mut Target, wait: Du
 fn apply_offline(c: Command, target: &mut Target) {
     match c {
         Command::SetMode(m) => target.mode = Some(m),
+        Command::SetArrangement(a) => target.arrangement = a,
         Command::SetBitrate(k) => target.bitrate_kbps = k,
         Command::SetCodec(c) => target.codec = c,
         Command::SetHost(h) => target.host = h,
@@ -145,6 +150,7 @@ fn session(shared: &Shared, client: &mut Client, target: &mut Target, jobs: &Sen
                 ClientEvent::Started { codec, mode, bitrate_kbps } => {
                     let _ = jobs.send(Job::Start { codec, size: (mode.width as u32, mode.height as u32) });
                     crate::input::set_link(Some(client.input()));
+                    crate::winutil::set_aspect(mode.width, mode.height);
                     target.mode = Some(mode);
                     shared.update(|s| {
                         s.phase = Phase::Streaming;
@@ -179,6 +185,10 @@ fn session(shared: &Shared, client: &mut Client, target: &mut Target, jobs: &Sen
                 Ok(Command::SetMode(m)) => {
                     target.mode = Some(m);
                     client.set_mode(m);
+                }
+                Ok(Command::SetArrangement(a)) => {
+                    target.arrangement = a;
+                    client.set_arrangement(a);
                 }
                 Ok(Command::SetBitrate(k)) => {
                     target.bitrate_kbps = k;

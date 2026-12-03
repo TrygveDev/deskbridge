@@ -64,6 +64,7 @@ impl HostHandler for Sender {
     fn start(&self, req: &StreamRequest) -> Result<StreamInfo, String> {
         self.kill();
         let mode = req.mode.filter(|m| MODES.contains(m)).unwrap_or(MODES[0]);
+        eprintln!("start: {}x{} @{} extended={} arrangement={:?}", mode.width, mode.height, mode.fps, mode.extended, req.arrangement);
         let kbps = req.bitrate_kbps.max(1000);
         let encoder = match req.codec {
             Codec::Hevc => "hevc_nvenc",

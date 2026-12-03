@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use proto::{Codec, Mode};
+use proto::{Arrangement, Codec, Mode};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -14,6 +14,9 @@ pub struct Settings {
     pub bitrate_mbps: u32,
     /// The mode last picked: width, height, fps, hidpi, extended.
     pub mode: Option<(u16, u16, u16, bool, bool)>,
+    /// With a mode sized for this monitor: 0 the Mac's screen mirrors it, 1 it's a second
+    /// screen, 2 it's the main screen.
+    pub arrangement: u8,
     /// Window position and size (logical pixels).
     pub window: Option<[f32; 4]>,
     pub start_fullscreen: bool,
@@ -32,6 +35,7 @@ impl Default for Settings {
             hevc: true,
             bitrate_mbps: 60,
             mode: None,
+            arrangement: 0,
             window: None,
             start_fullscreen: false,
             stats: false,
@@ -74,6 +78,10 @@ impl Settings {
 
     pub fn mode(&self) -> Option<Mode> {
         self.mode.map(|(width, height, fps, hidpi, extended)| Mode { width, height, fps, hidpi, extended })
+    }
+
+    pub fn arrangement(&self) -> Arrangement {
+        Arrangement::from_u8(self.arrangement).unwrap_or_default()
     }
 
     pub fn set_mode(&mut self, m: Mode) {

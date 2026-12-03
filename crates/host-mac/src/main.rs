@@ -42,7 +42,7 @@ mod host {
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
     use objc2_core_media::CMClock;
     use proto::host::{HostHandler, HostSession, StreamInfo, StreamRequest};
-    use proto::{DEFAULT_PORT, InputEvent, Mode};
+    use proto::{Arrangement, DEFAULT_PORT, InputEvent, Mode};
 
     use crate::capture::{self, Capture, Display};
     use crate::encoder::Encoder;
@@ -117,8 +117,8 @@ mod host {
     }
 
     impl Host {
-        /// The extended display in `mode`, made if need be.
-        fn extended(&self, mode: Mode) -> Result<Display, String> {
+        /// The extended display in `mode`, made if need be, arranged with the Mac's own `screen`.
+        fn extended(&self, mode: Mode, screen: u32, how: Arrangement) -> Result<Display, String> {
             let mut slot = self.display.lock().unwrap();
             if slot.is_none() {
                 let vd = VirtualDisplay::create()?;
@@ -129,6 +129,9 @@ mod host {
             if *current != Some(mode) {
                 vd.set_mode(mode.width as u32, mode.height as u32, mode.fps as u32, mode.hidpi)?;
                 *current = Some(mode);
+            }
+            if let Err(e) = vd.arrange(screen, how) {
+                eprintln!("couldn't arrange the displays as {how:?} ({e}); see System Settings › Displays");
             }
             capture::display_by_id(vd.id)
         }
@@ -149,7 +152,7 @@ mod host {
             modes.extend(builtin_modes(&builtin));
             let mut mode = req.mode.filter(|m| modes.contains(m)).unwrap_or(modes[0]);
             let display = if mode.extended {
-                match self.extended(mode) {
+                match self.extended(mode, builtin.id, req.arrangement) {
                     Ok(d) => d,
                     Err(e) => {
                         eprintln!("no extended display ({e}); mirroring the built-in screen instead");
@@ -274,6 +277,9 @@ mod host {
         let all: Vec<String> = std::env::args().skip(1).collect();
         if all.first().map(String::as_str) == Some("--pick-mode") {
             std::process::exit(crate::vdisplay::pick_mode_main(&all[1..]));
+        }
+        if all.first().map(String::as_str) == Some("--arrange") {
+            std::process::exit(crate::vdisplay::arrange_main(&all[1..]));
         }
         let mut bind: Option<SocketAddr> = None;
         let mut video_cursor = false;

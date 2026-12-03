@@ -3,7 +3,7 @@
 //! Video frames travel as shards (see `video`); everything else is a `Control` message.
 //! Datagrams stay under `MAX_DATAGRAM` so they fit Tailscale's 1280-byte MTU unfragmented.
 
-pub const PROTOCOL_VERSION: u8 = 2;
+pub const PROTOCOL_VERSION: u8 = 3;
 pub const DEFAULT_PORT: u16 = 47_900;
 
 /// Largest datagram sent. Tailscale's interface MTU is 1280: minus the IPv6 (40) and UDP (8)
@@ -13,6 +13,27 @@ pub const MAX_DATAGRAM: usize = 1200;
 pub const KIND_VIDEO: u8 = 1;
 pub const KIND_AUDIO: u8 = 2;
 pub const KIND_CONTROL: u8 = 5;
+
+/// How the display streamed to the PC sits beside the Mac's own screen (for the modes sized
+/// for the PC; the Mac's own size is always just its screen).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Arrangement {
+    /// The Mac's screen shows the same as the PC: one desktop on both.
+    #[default]
+    Mirror = 0,
+    /// A second screen beside the Mac's.
+    Extend = 1,
+    /// A second screen, and the main one: menu bar, Dock and new windows on the PC.
+    Main = 2,
+}
+
+impl Arrangement {
+    pub const ALL: [Arrangement; 3] = [Arrangement::Mirror, Arrangement::Extend, Arrangement::Main];
+
+    pub fn from_u8(v: u8) -> Option<Arrangement> {
+        Arrangement::ALL.get(v as usize).copied()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Codec {
@@ -189,7 +210,7 @@ const E_RELEASE: u8 = 4;
 pub enum Control {
     /// Client → host, repeated until `StreamStart` answers: start streaming to me.
     /// `mode` is the one wanted, if any (else the host's default).
-    Hello { version: u8, codec: Codec, bitrate_kbps: u32, fec_percent: u8, mode: Option<Mode> },
+    Hello { version: u8, codec: Codec, bitrate_kbps: u32, fec_percent: u8, mode: Option<Mode>, arrangement: Arrangement },
     /// Host → client: the stream that's coming; its shards carry `generation`.
     StreamStart { generation: u8, codec: Codec, mode: Mode, bitrate_kbps: u32 },
     /// Host → client: the modes that can be picked, for the mode menu.
@@ -222,6 +243,8 @@ pub enum Control {
     /// Client → host, with every heartbeat: whether to send sound, and whether the Mac's own
     /// speakers should be quiet meanwhile.
     Audio { enabled: bool, mute_mac: bool },
+    /// Client → host: arrange the displays so (answered by a new `StreamStart`).
+    SetArrangement(Arrangement),
 }
 
 const C_HELLO: u8 = 1;
@@ -240,6 +263,7 @@ const C_MOUSE_MOVE: u8 = 13;
 const C_CURSOR: u8 = 14;
 const C_CURSOR_REQUEST: u8 = 15;
 const C_AUDIO: u8 = 16;
+const C_SET_ARRANGEMENT: u8 = 17;
 
 fn put_mode(out: &mut Vec<u8>, m: &Mode) {
     out.extend_from_slice(&m.width.to_le_bytes());
@@ -322,7 +346,7 @@ impl Control {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = vec![KIND_CONTROL];
         match self {
-            Control::Hello { version, codec, bitrate_kbps, fec_percent, mode } => {
+            Control::Hello { version, codec, bitrate_kbps, fec_percent, mode, arrangement } => {
                 out.push(C_HELLO);
                 out.push(*version);
                 out.push(*codec as u8);
@@ -335,6 +359,7 @@ impl Control {
                     }
                     None => out.push(0),
                 }
+                out.push(*arrangement as u8);
             }
             Control::StreamStart { generation, codec, mode, bitrate_kbps } => {
                 out.push(C_STREAM_START);
@@ -415,6 +440,10 @@ impl Control {
                 out.push(C_AUDIO);
                 out.push(*enabled as u8 | (*mute_mac as u8) << 1);
             }
+            Control::SetArrangement(a) => {
+                out.push(C_SET_ARRANGEMENT);
+                out.push(*a as u8);
+            }
         }
         out
     }
@@ -431,7 +460,8 @@ impl Control {
                 let bitrate_kbps = r.u32()?;
                 let fec_percent = r.u8()?;
                 let mode = if r.u8()? != 0 { Some(r.mode()?) } else { None };
-                Control::Hello { version, codec, bitrate_kbps, fec_percent, mode }
+                let arrangement = Arrangement::from_u8(r.u8()?)?;
+                Control::Hello { version, codec, bitrate_kbps, fec_percent, mode, arrangement }
             }
             C_STREAM_START => Control::StreamStart {
                 generation: r.u8()?,
@@ -478,6 +508,7 @@ impl Control {
                 let f = r.u8()?;
                 Control::Audio { enabled: f & 1 != 0, mute_mac: f & 2 != 0 }
             }
+            C_SET_ARRANGEMENT => Control::SetArrangement(Arrangement::from_u8(r.u8()?)?),
             _ => return None,
         };
         Some(msg)
@@ -492,8 +523,22 @@ mod tests {
     fn control_round_trips() {
         let mode = Mode::extended(2560, 1440, 240).with_hidpi();
         let msgs = [
-            Control::Hello { version: 1, codec: Codec::Hevc, bitrate_kbps: 60_000, fec_percent: 10, mode: Some(mode) },
-            Control::Hello { version: 1, codec: Codec::H264, bitrate_kbps: 1, fec_percent: 0, mode: None },
+            Control::Hello {
+                version: 1,
+                codec: Codec::Hevc,
+                bitrate_kbps: 60_000,
+                fec_percent: 10,
+                mode: Some(mode),
+                arrangement: Arrangement::Main,
+            },
+            Control::Hello {
+                version: 1,
+                codec: Codec::H264,
+                bitrate_kbps: 1,
+                fec_percent: 0,
+                mode: None,
+                arrangement: Arrangement::Mirror,
+            },
             Control::StreamStart { generation: 7, codec: Codec::Hevc, mode, bitrate_kbps: 80_000 },
             Control::Modes { current: mode, modes: vec![mode, Mode::new(1920, 1080, 60)] },
             Control::SetMode(mode),
@@ -521,6 +566,7 @@ mod tests {
             Control::CursorRequest,
             Control::Audio { enabled: true, mute_mac: false },
             Control::Audio { enabled: false, mute_mac: true },
+            Control::SetArrangement(Arrangement::Extend),
         ];
         for m in msgs {
             let bytes = m.encode();

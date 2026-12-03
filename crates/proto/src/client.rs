@@ -12,7 +12,7 @@ use crate::audio::AudioReceiver;
 use crate::clock::{ClockSync, MonoClock};
 use crate::video::{Frame, ReassemblyStats, Reassembler};
 use crate::wire::{
-    Codec, Control, InputEvent, KIND_AUDIO, KIND_CONTROL, KIND_VIDEO, MAX_DATAGRAM, MAX_INPUT_EVENTS, Mode,
+    Arrangement, Codec, Control, InputEvent, KIND_AUDIO, KIND_CONTROL, KIND_VIDEO, MAX_DATAGRAM, MAX_INPUT_EVENTS, Mode,
     PROTOCOL_VERSION,
 };
 
@@ -44,6 +44,8 @@ pub struct ClientConfig {
     pub bitrate_kbps: u32,
     pub fec_percent: u8,
     pub mode: Option<Mode>,
+    /// How the PC's display sits beside the Mac's screen.
+    pub arrangement: Arrangement,
     /// Sound wanted, and the Mac's own speakers quiet meanwhile.
     pub audio: bool,
     pub mute_mac: bool,
@@ -295,6 +297,7 @@ impl Client {
             bitrate_kbps: self.cfg.bitrate_kbps,
             fec_percent: self.cfg.fec_percent,
             mode: self.cfg.mode,
+            arrangement: self.cfg.arrangement,
         }
     }
 
@@ -302,6 +305,13 @@ impl Client {
         self.cfg.mode = Some(mode);
         if self.started {
             self.send(&Control::SetMode(mode));
+        }
+    }
+
+    pub fn set_arrangement(&mut self, arrangement: Arrangement) {
+        self.cfg.arrangement = arrangement;
+        if self.started {
+            self.send(&Control::SetArrangement(arrangement));
         }
     }
 
