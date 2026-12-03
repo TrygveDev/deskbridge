@@ -114,9 +114,24 @@ mod host {
         /// The PC draws the pointer (we send its shape); else it's in the video.
         cursor_shapes: Arc<AtomicBool>,
         mute: Mutex<Option<Mute>>,
+        /// The Mac's own screen: its id and the modes for mirroring it. Found while it's a
+        /// screen of its own: mirroring the extended display, ScreenCaptureKit doesn't list it,
+        /// and its mode is the extended display's.
+        screen: Mutex<Option<(u32, Vec<Mode>)>>,
     }
 
     impl Host {
+        /// The Mac's own screen's id, and its modes.
+        fn screen(&self) -> Result<(u32, Vec<Mode>), String> {
+            let mut screen = self.screen.lock().unwrap();
+            if screen.is_none() {
+                // Before the first session makes the extended display, or none is made yet.
+                let d = capture::builtin_display()?;
+                *screen = Some((d.id, builtin_modes(&d)));
+            }
+            Ok(screen.clone().expect("found above"))
+        }
+
         /// The extended display in `mode`, made if need be, arranged with the Mac's own `screen`.
         fn extended(&self, mode: Mode, screen: u32, how: Arrangement) -> Result<Display, String> {
             let mut slot = self.display.lock().unwrap();
@@ -147,26 +162,27 @@ mod host {
         fn start(&self, req: &StreamRequest) -> Result<StreamInfo, String> {
             self.stop_capture();
             self.epoch.fetch_add(1, Ordering::Relaxed);
-            let builtin = capture::builtin_display()?;
+            let (screen, builtin) = self.screen()?;
             let mut modes = extended_modes();
-            modes.extend(builtin_modes(&builtin));
+            modes.extend(builtin);
             let mut mode = req.mode.filter(|m| modes.contains(m)).unwrap_or(modes[0]);
             let display = if mode.extended {
-                match self.extended(mode, builtin.id, req.arrangement) {
+                match self.extended(mode, screen, req.arrangement) {
                     Ok(d) => d,
                     Err(e) => {
                         eprintln!("no extended display ({e}); mirroring the built-in screen instead");
                         *self.display.lock().unwrap() = None;
                         mode = modes.iter().copied().find(|m| !m.extended).unwrap_or(mode);
-                        builtin
+                        capture::display_by_id(screen)?
                     }
                 }
             } else {
-                // Mirroring: no extended display.
+                // Mirroring: no extended display. (The Mac's screen is back on its own once
+                // it's gone, which display_by_id waits for.)
                 if self.display.lock().unwrap().take().is_some() {
                     eprintln!("removed the extended display");
                 }
-                builtin
+                capture::display_by_id(screen)?
             };
             self.input.set_display(display.id);
             let scale = mode.width as f32 / display.points.0.max(1) as f32;
@@ -313,8 +329,12 @@ mod host {
             }
         });
         // Fail early on a missing permission, with the fix, rather than when the PC connects.
+        let mut screen = None;
         match capture::builtin_display() {
-            Ok(d) => eprintln!("display: {}×{} pixels ({}×{} points)", d.pixels.0, d.pixels.1, d.points.0, d.points.1),
+            Ok(d) => {
+                eprintln!("display: {}×{} pixels ({}×{} points)", d.pixels.0, d.pixels.1, d.points.0, d.points.1);
+                screen = Some((d.id, builtin_modes(&d)));
+            }
             Err(e) => eprintln!("{e}"),
         }
         if !input::allowed(true) {
@@ -348,6 +368,7 @@ mod host {
             cursor_scale: cursor_scale.clone(),
             cursor_shapes: cursor_shapes.clone(),
             mute: Mutex::new(None),
+            screen: Mutex::new(screen),
         });
         session.spawn(host);
 
