@@ -10,6 +10,17 @@ use crate::audio::AudioPacketizer;
 use crate::video::Packetizer;
 use crate::wire::{Arrangement, CURSOR_CHUNK, Codec, Control, InputEvent, MAX_DATAGRAM, Mode, PROTOCOL_VERSION};
 
+/// Video leaves no faster than this (bits per second), unless `MACBRIDGE_PACE_MBPS` says
+/// otherwise. A frame sent in one burst overflows a queue on the way (the Mac's network
+/// stack, Tailscale's tunnel, the Wi-Fi): over Wi-Fi a keyframe's first 30–60 datagrams
+/// arrived and a third of the rest didn't, more than parity repairs, so no keyframe ever
+/// made it. Paced, a 130 KB keyframe takes about 5 ms.
+const PACE_BPS: u64 = 200_000_000;
+/// Datagrams that may go back to back before pacing starts (small frames go at once).
+const PACE_BURST: usize = 8;
+/// How long one datagram may wait for room in a full send queue before it's given up.
+const SEND_RETRY: Duration = Duration::from_millis(10);
+
 /// A client that's been silent this long is gone.
 pub const CLIENT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -76,6 +87,86 @@ struct Inner {
     socket: UdpSocket,
     clock: fn() -> u64,
     state: Mutex<State>,
+    /// Paces video; held while a frame goes out (one frame at a time).
+    pacer: Mutex<Pacer>,
+}
+
+/// A token bucket: `PACE_BURST` datagrams' worth of credit, refilled at the pacing rate.
+struct Pacer {
+    bytes_per_sec: f64,
+    credit: f64,
+    at: Instant,
+}
+
+impl Pacer {
+    fn new() -> Pacer {
+        let mbps = std::env::var("MACBRIDGE_PACE_MBPS").ok().and_then(|v| v.parse::<u64>().ok()).filter(|&m| m > 0);
+        let bps = mbps.map_or(PACE_BPS, |m| m * 1_000_000);
+        Pacer { bytes_per_sec: bps as f64 / 8.0, credit: (PACE_BURST * MAX_DATAGRAM) as f64, at: Instant::now() }
+    }
+
+    /// Waits until `bytes` may go.
+    fn take(&mut self, bytes: usize) {
+        let cap = (PACE_BURST * MAX_DATAGRAM) as f64;
+        let now = Instant::now();
+        self.credit = (self.credit + now.duration_since(self.at).as_secs_f64() * self.bytes_per_sec).min(cap);
+        self.at = now;
+        let short = bytes as f64 - self.credit;
+        if short > 0.0 {
+            let until = now + Duration::from_secs_f64(short / self.bytes_per_sec);
+            wait_until(until);
+            self.credit += Instant::now().duration_since(now).as_secs_f64() * self.bytes_per_sec;
+            self.at = Instant::now();
+        }
+        self.credit -= bytes as f64;
+    }
+}
+
+/// Sleeps most of the way (the OS oversleeps a little), then spins the rest.
+fn wait_until(until: Instant) {
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        if left > Duration::from_micros(1500) {
+            std::thread::sleep(left - Duration::from_micros(1000));
+        } else {
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// Sends a datagram; if the OS's queue is full (macOS says ENOBUFS rather than waiting),
+/// waits for room a little rather than dropping it.
+fn send_patiently(socket: &UdpSocket, d: &[u8], to: SocketAddr) {
+    let start = Instant::now();
+    loop {
+        match socket.send_to(d, to) {
+            Ok(_) => return,
+            Err(e) if full(&e) && start.elapsed() < SEND_RETRY => std::thread::sleep(Duration::from_micros(100)),
+            Err(_) => return,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pacing_spreads_a_burst() {
+    let mut p = Pacer { bytes_per_sec: 200e6 / 8.0, credit: (PACE_BURST * MAX_DATAGRAM) as f64, at: Instant::now() };
+    let start = Instant::now();
+    for _ in 0..100 {
+        p.take(MAX_DATAGRAM);
+    }
+    // 92 datagrams past the burst, at 200 Mbps: 4.4 ms.
+    let took = start.elapsed();
+    assert!(took >= Duration::from_micros(4000), "{took:?}");
+    assert!(took < Duration::from_millis(40), "{took:?}");
+}
+
+fn full(e: &io::Error) -> bool {
+    // ENOBUFS: 55 on macOS, 105 on Linux; WSAENOBUFS 10055 on Windows.
+    e.kind() == io::ErrorKind::WouldBlock || matches!(e.raw_os_error(), Some(55 | 105 | 10055))
 }
 
 #[derive(Clone)]
@@ -105,7 +196,7 @@ impl HostSession {
             audio: (false, false),
             audio_packets: AudioPacketizer::new(),
         };
-        Ok(HostSession { inner: Arc::new(Inner { socket, clock, state: Mutex::new(state) }) })
+        Ok(HostSession { inner: Arc::new(Inner { socket, clock, state: Mutex::new(state), pacer: Mutex::new(Pacer::new()) }) })
     }
 
     /// Testing: drop `percent` % of video datagrams at random, to see FEC and recovery work.
@@ -134,23 +225,32 @@ impl HostSession {
 
     /// Sends an encoded (Annex B) frame to the client, if there is one. False if there isn't.
     pub fn send_frame(&self, frame: &[u8], keyframe: bool, capture_us: u64) -> bool {
-        let mut s = self.inner.state.lock().unwrap();
-        let (Some(to), Some(_)) = (s.client, s.started.as_ref()) else { return false };
-        let socket = &self.inner.socket;
-        let State { packetizer, drop_per_mille, rng, .. } = &mut *s;
-        packetizer.packetize(frame, keyframe, capture_us, |d| {
-            if *drop_per_mille > 0 {
-                // xorshift64
-                *rng ^= *rng << 13;
-                *rng ^= *rng >> 7;
-                *rng ^= *rng << 17;
-                if (*rng % 1000) < *drop_per_mille as u64 {
-                    return;
+        let mut pacer = self.inner.pacer.lock().unwrap();
+        let mut datagrams = Vec::new();
+        let to = {
+            let mut s = self.inner.state.lock().unwrap();
+            let (Some(to), Some(_)) = (s.client, s.started.as_ref()) else { return false };
+            let State { packetizer, drop_per_mille, rng, .. } = &mut *s;
+            packetizer.packetize(frame, keyframe, capture_us, |d| {
+                if *drop_per_mille > 0 {
+                    // xorshift64
+                    *rng ^= *rng << 13;
+                    *rng ^= *rng >> 7;
+                    *rng ^= *rng << 17;
+                    if (*rng % 1000) < *drop_per_mille as u64 {
+                        return;
+                    }
                 }
-            }
-            // A full send buffer drops this datagram; parity may cover it, else a keyframe will.
-            let _ = socket.send_to(d, to);
-        });
+                datagrams.push(d.to_vec());
+            });
+            to
+        };
+        // Out of the lock: pacing takes a few ms for a keyframe, and the control thread
+        // shouldn't wait on it.
+        for d in &datagrams {
+            pacer.take(d.len());
+            send_patiently(&self.inner.socket, d, to);
+        }
         true
     }
 

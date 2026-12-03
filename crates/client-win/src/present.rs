@@ -346,6 +346,23 @@ impl Presenter<'_> {
         Ok(())
     }
 
+    /// Black over the whole window while there's no picture: the swap chain is the window's
+    /// only backdrop, so without it the window is see-through.
+    fn cover(&mut self) -> Result<()> {
+        let size = client_size(self.hwnd);
+        if self.swap.as_ref().is_some_and(|s| s.w >= size.0 && s.h >= size.1) {
+            return Ok(());
+        }
+        self.processor = None; // it holds a view of the back buffer
+        match &mut self.swap {
+            Some(s) => {
+                s.ensure(&self.gpu, size.0, size.1)?;
+            }
+            None => self.swap = Some(Swap::new(&self.gpu, self.hwnd, size.0, size.1)?),
+        }
+        self.swap.as_ref().expect("made above").clear(&self.gpu)
+    }
+
     /// Decodes a frame; returns its picture if one came out.
     fn decode(&mut self, f: &Frame) -> Result<Option<Picture>> {
         if self.decoder.as_ref().is_none_or(|d| d.codec != f.codec) {
@@ -441,6 +458,11 @@ fn run(shared: &Shared, rx: Receiver<Job>) -> Result<()> {
                 c.latency_n.fetch_add(1, Ordering::Relaxed);
             }
             p.last = Some(pic);
+        } else if p.last.is_none() {
+            if let Err(e) = p.cover() {
+                eprintln!("present: {e:#}");
+                p.swap = None;
+            }
         } else if let Some(pic) = p.last.take() {
             // The window changed size: draw the last picture again to fit.
             if client_size(hwnd) != p.drawn_for
