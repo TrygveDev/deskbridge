@@ -39,6 +39,7 @@ APP="$WORK/Deskbridge.app"
 DMG="$OUT_DIR/Deskbridge-$VERSION-macos-universal.dmg"
 ENTITLEMENTS="$ROOT/packaging/macos/Deskbridge.entitlements"
 TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
+DMGBUILD_VERSION=2.0.0 # needs Python 3.11 or later
 
 log "Deskbridge $VERSION"
 
@@ -161,19 +162,28 @@ elif ((SIGN)); then
 fi
 
 # ---- Disk image -----------------------------------------------------------------------------
+# A styled window (background, icon positions, no toolbar) made by dmgbuild, which writes the
+# Finder settings itself: no Finder scripting, so it works headless.
 log "Creating $(basename "$DMG")"
-STAGE="$WORK/dmg"
-mkdir -p "$STAGE"
-ditto "$APP" "$STAGE/Deskbridge.app"
-ln -s /Applications "$STAGE/Applications"
-rm -f "$DMG"
-# hdiutil sometimes fails on CI machines with "Resource busy"; try again.
-for attempt in 1 2 3 4 5; do
-    if hdiutil create -volname "Deskbridge" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"; then break; fi
-    if ((attempt == 5)); then exit 1; fi
-    echo "hdiutil failed, retrying in 5 s"
-    sleep 5
+# dmgbuild needs Python 3.11 or later; Apple's own python3 is older.
+PYTHON=""
+for c in ${PYTHON_FOR_DMGBUILD:-} python3.14 python3.13 python3.12 python3.11 python3; do
+    if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+        PYTHON="$c"
+        break
+    fi
 done
+[[ -n "$PYTHON" ]] || { echo "dmgbuild needs Python 3.11 or later (set PYTHON_FOR_DMGBUILD)" >&2; exit 1; }
+VENV="$WORK/dmgbuild-venv"
+"$PYTHON" -m venv "$VENV"
+"$VENV/bin/pip" install --quiet --disable-pip-version-check "dmgbuild==$DMGBUILD_VERSION"
+"$VENV/bin/dmgbuild" --version
+rm -f "$DMG"
+"$VENV/bin/dmgbuild" -s packaging/macos/dmg-settings.py \
+    -D app="$APP" \
+    -D background="$ROOT/packaging/macos/dmg/background.png" \
+    -D icon="$ROOT/packaging/macos/Deskbridge.icns" \
+    "Deskbridge" "$DMG"
 
 if ((SIGN)); then
     codesign --force --timestamp --sign "$MACOS_SIGNING_IDENTITY" ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} "$DMG"
