@@ -112,43 +112,28 @@ jobs:
             choco install innosetup --no-progress -y
             $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           }
+          "Inno Setup $((Get-Item $iscc).VersionInfo.ProductVersion) ($iscc)"
           & $iscc /Qp "/DAppVersion=$env:VERSION" "/DAppVersionNumeric=$env:NUMERIC" `
             "/DSourceExe=$PWD\target\release\deskbridge.exe" "/DOutputDir=$PWD\dist" `
             packaging\windows\deskbridge.iss
           if ($LASTEXITCODE) { throw "ISCC failed ($LASTEXITCODE)" }
-      - name: Test the installer (install, check, uninstall)
-        shell: pwsh
+      - name: Screenshots of the wizard (dark and light)
+        continue-on-error: true
+        shell: powershell
         run: |
           $setup = "dist\Deskbridge-$env:VERSION-windows-x64-setup.exe"
-          $app = "$env:ProgramFiles\Deskbridge"
-          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-          $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS="desktopicon,startup"', '/LOG=install.log'
-          if ($p.ExitCode) { Get-Content install.log; throw "setup exited with $($p.ExitCode)" }
-          Get-ChildItem $app | Format-Table Name, Length
-          $checks = @{
-            'deskbridge.exe'     = Test-Path "$app\deskbridge.exe"
-            'uninstaller'        = Test-Path "$app\unins000.exe"
-            'Start menu link'    = Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Deskbridge.lnk"
-            'desktop link'       = Test-Path "$env:PUBLIC\Desktop\Deskbridge.lnk"
-            'start with Windows' = [bool](Get-ItemProperty $run -Name Deskbridge -ErrorAction SilentlyContinue)
+          foreach ($theme in 'dark', 'light') {
+            & .github\scripts\windows-wizard-screenshots.ps1 -Setup $setup -Out screenshots -Theme $theme
           }
-          $checks | Format-Table -AutoSize
-          if ($checks.Values -contains $false) { Get-Content install.log; throw "installation is incomplete" }
-          (Get-ItemProperty $run).Deskbridge
-          Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
-            Where-Object DisplayName -eq 'Deskbridge' | Format-List DisplayName, DisplayVersion, Publisher, InstallLocation
-          # Upgrade in place (same version): must not leave a second uninstall entry.
-          $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-          if ($p.ExitCode) { throw "re-install exited with $($p.ExitCode)" }
-          $entries = @(Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Deskbridge')
-          if ($entries.Count -ne 1) { throw "expected one uninstall entry, found $($entries.Count)" }
-          # Uninstall. The uninstaller hands off to a copy of itself, so wait for the files to go.
-          Start-Process "$app\unins000.exe" -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-          for ($i = 0; $i -lt 60 -and (Test-Path "$app\deskbridge.exe"); $i++) { Start-Sleep 1 }
-          if (Test-Path "$app\deskbridge.exe") { throw "uninstall left deskbridge.exe behind" }
-          if (Get-ItemProperty $run -Name Deskbridge -ErrorAction SilentlyContinue) { throw "uninstall left the Run value behind" }
-          if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Deskbridge.lnk") { throw "uninstall left the Start menu link behind" }
-          "Install, upgrade and uninstall: OK"
+      - name: Test the installer and the in-app update (per user, /UPDATE, uninstall, all users)
+        shell: pwsh
+        run: .github\scripts\windows-installer-test.ps1 -Setup "dist\Deskbridge-$env:VERSION-windows-x64-setup.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots-windows
+          path: screenshots/*
+          if-no-files-found: ignore
       - name: Files
         shell: pwsh
         run: Get-ChildItem dist | Format-Table Name, Length
@@ -190,6 +175,21 @@ jobs:
           name: deskbridge-macos
           path: dist/*
           if-no-files-found: error
+      - name: Screenshot of the disk image's window
+        continue-on-error: true
+        run: |
+          mkdir -p screenshots
+          hdiutil attach -readonly dist/Deskbridge-*-macos-universal.dmg
+          open /Volumes/Deskbridge
+          sleep 5
+          screencapture -x screenshots/dmg-window.png
+          hdiutil detach /Volumes/Deskbridge || hdiutil detach -force /Volumes/Deskbridge || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots-macos
+          path: screenshots/*
+          if-no-files-found: ignore
 
   linux:
     name: Linux
@@ -235,6 +235,9 @@ jobs:
         os: [ubuntu-22.04, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: deskbridge-linux
@@ -250,6 +253,20 @@ jobs:
           test -f /usr/share/icons/hicolor/256x256/apps/deskbridge.png
           sudo apt-get install -y --no-install-recommends desktop-file-utils >/dev/null
           desktop-file-validate /usr/share/applications/deskbridge.desktop
+      - name: Validate the AppStream metadata
+        run: |
+          sudo apt-get install -y --no-install-recommends appstream >/dev/null
+          appstreamcli --version
+          if [[ "${{ matrix.os }}" == ubuntu-22.04 ]]; then
+            # AppStream 0.15 predates <developer>; show what it says, but judge with 1.x below.
+            appstreamcli validate --no-net /usr/share/metainfo/io.github.trygvedev.deskbridge.metainfo.xml || true
+          else
+            appstreamcli validate --no-net --explain /usr/share/metainfo/io.github.trygvedev.deskbridge.metainfo.xml
+          fi
+      - name: Test the in-app update (fake v99 release; good and tampered checksums)
+        run: bash .github/scripts/linux-update-test.sh dist/deskbridge_*_amd64.deb
+      - name: Remove the package
+        run: |
           sudo apt-get remove -y deskbridge
           test ! -e /usr/bin/deskbridge
 

@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata: how software centres (GNOME Software, KDE Discover) describe Deskbridge.
+     build-deb.sh fills in @VERSION@ and @DATE@ and installs it to /usr/share/metainfo. -->
+<component type="desktop-application">
+  <id>io.github.trygvedev.deskbridge</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Deskbridge</name>
+  <summary>Use your other computers from this one, over Tailscale</summary>
+  <description>
+    <p>
+      Deskbridge shows another computer's screen in a window and sends it this computer's
+      keyboard, mouse and sound, with low latency, over your Tailscale network.
+    </p>
+    <p>
+      Computers on the same tailnet find each other: there are no accounts, codes or servers.
+      Tailscale must be installed and signed in on each computer.
+    </p>
+  </description>
+  <developer id="io.github.trygvedev">
+    <name>Deskbridge contributors</name>
+  </developer>
+  <launchable type="desktop-id">deskbridge.desktop</launchable>
+  <url type="homepage">https://github.com/TrygveDev/deskbridge</url>
+  <url type="bugtracker">https://github.com/TrygveDev/deskbridge/issues</url>
+  <categories>
+    <category>Network</category>
+    <category>RemoteAccess</category>
+  </categories>
+  <keywords>
+    <keyword>remote desktop</keyword>
+    <keyword>screen sharing</keyword>
+    <keyword>tailscale</keyword>
+  </keywords>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Your computers, and whether each one is ready</caption>
+      <image>https://raw.githubusercontent.com/TrygveDev/deskbridge/main/docs/images/home.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Another computer's screen in a window</caption>
+      <image>https://raw.githubusercontent.com/TrygveDev/deskbridge/main/docs/images/viewer.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <provides>
+    <binary>deskbridge</binary>
+  </provides>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

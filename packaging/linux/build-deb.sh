@@ -41,6 +41,16 @@ mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/sh
 install -m 0755 "$BIN" "$PKG/usr/bin/deskbridge"
 strip --strip-unneeded "$PKG/usr/bin/deskbridge" 2>/dev/null || true
 install -m 0644 packaging/linux/deskbridge.desktop "$PKG/usr/share/applications/deskbridge.desktop"
+# AppStream metadata, for software centres: this version, dated by the commit it's built from.
+METAINFO=io.github.trygvedev.deskbridge.metainfo.xml
+RELEASE_DATE="$(git log -1 --format=%cs 2>/dev/null || date -u +%F)"
+RELEASE_TYPE=stable
+[[ "$VERSION" == *-* ]] && RELEASE_TYPE=development
+mkdir -p "$PKG/usr/share/metainfo"
+sed -e "s/@VERSION@/$VERSION/" -e "s/@DATE@/$RELEASE_DATE/" \
+    -e "s/<release version=\"$VERSION\"/<release type=\"$RELEASE_TYPE\" version=\"$VERSION\"/" \
+    "packaging/linux/$METAINFO" >"$PKG/usr/share/metainfo/$METAINFO"
+chmod 0644 "$PKG/usr/share/metainfo/$METAINFO"
 for s in "${SIZES[@]}"; do
     install -D -m 0644 "packaging/linux/deskbridge-$s.png" "$PKG/usr/share/icons/hicolor/${s}x${s}/apps/deskbridge.png"
 done
@@ -109,6 +119,7 @@ mkdir -p "$TARDIR"
 install -m 0755 "$PKG/usr/bin/deskbridge" "$TARDIR/deskbridge"
 install -m 0644 packaging/linux/deskbridge.desktop "$TARDIR/deskbridge.desktop"
 install -m 0644 packaging/linux/deskbridge-512.png "$TARDIR/deskbridge.png"
+install -m 0644 "$PKG/usr/share/metainfo/$METAINFO" "$TARDIR/$METAINFO"
 install -m 0644 LICENSE "$TARDIR/LICENSE"
 install -m 0644 README.md "$TARDIR/README.md"
 TGZ="$OUT_DIR/$TARNAME.tar.gz"
