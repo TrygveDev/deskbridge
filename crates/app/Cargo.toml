@@ -68,7 +68,7 @@ objc2-foundation = "0.3"
 objc2-core-foundation = "0.3"
 objc2-core-media = { version = "0.3", features = ["objc2-core-audio-types"] }
 objc2-core-audio-types = "0.3"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSCursor", "NSImage", "NSGraphicsContext", "NSImageRep", "NSPasteboard", "NSEvent", "NSResponder", "NSView", "NSWindow", "NSApplication", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSCursor", "NSImage", "NSGraphicsContext", "NSImageRep", "NSPasteboard", "NSEvent", "NSResponder", "NSView", "NSWindow", "NSApplication", "NSWorkspace", "NSScreen", "block2"] }
 miniz_oxide = "0.8"
 objc2-core-video = "0.3"
 objc2-core-graphics = "0.3"
@@ -76,6 +76,8 @@ objc2-video-toolbox = "0.3"
 objc2-screen-capture-kit = "0.3"
 # gpui's surface element takes this crate's CVPixelBuffer.
 core-video = { version = "0.4.3", features = ["metal"] }
+# To hand gpui the pixel buffers (core-video's types are core-foundation 0.10 ones).
+core-foundation = "0.10"
 cpal = "0.15"
 
 [target.'cfg(target_os = "linux")'.dependencies]
