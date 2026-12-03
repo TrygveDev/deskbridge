@@ -23,7 +23,8 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use self::linux::*;
 
-#[cfg(not(windows))]
+// What gpui's events can do on their own (macOS has its own for all of it).
+#[cfg(target_os = "linux")]
 pub mod portable;
 
 /// The keys are taken natively (a keyboard hook on Windows, an event monitor on macOS), so the

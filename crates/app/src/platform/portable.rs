@@ -1,5 +1,5 @@
 //! Viewer pieces that work wherever gpui does: input from gpui's events, no native hooks.
-//! The macOS and Linux modules build on these and replace what they do better natively.
+//! The Linux module builds on these and replaces what it does better natively.
 
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
