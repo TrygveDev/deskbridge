@@ -562,7 +562,15 @@ impl HostSession {
 
     fn run(&self, handler: Arc<dyn HostHandler>) {
         let mut buf = [0u8; MAX_DATAGRAM];
+        // With nobody connected there's nothing to time out or resend: wake rarely.
+        let mut idle = false;
         loop {
+            let connected = self.inner.state.lock().unwrap().client.is_some();
+            if idle == connected {
+                idle = !connected;
+                let every = if idle { Duration::from_secs(2) } else { Duration::from_millis(250) };
+                let _ = self.inner.socket.set_read_timeout(Some(every));
+            }
             let got = self.inner.socket.recv_from(&mut buf);
             let now = Instant::now();
             // A client gone quiet: stop streaming to it.

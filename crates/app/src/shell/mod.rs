@@ -67,11 +67,21 @@ enum Page {
 struct Watch {
     ts: Mutex<Ts>,
     waker: futures::channel::mpsc::UnboundedSender<()>,
+    /// The home window is in front: look at Tailscale often. Behind other windows or
+    /// minimized, rarely (each look runs the tailscale CLI).
+    attentive: std::sync::atomic::AtomicBool,
+    /// Look now (the window just came to the front).
+    nudge: (Mutex<bool>, std::sync::Condvar),
 }
 
 impl Watch {
     fn wake(&self) {
         let _ = self.waker.unbounded_send(());
+    }
+
+    fn nudge(&self) {
+        *self.nudge.0.lock().unwrap() = true;
+        self.nudge.1.notify_one();
     }
 }
 
@@ -222,6 +232,11 @@ impl Home {
 
     /// Twice a second: Tailscale's state, starting or stopping sharing, questions to ask.
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // In front: Tailscale is looked at often, and right away when the window comes forward.
+        let active = window.is_window_active();
+        if self.watch.attentive.swap(active, std::sync::atomic::Ordering::Relaxed) != active && active {
+            self.watch.nudge();
+        }
         let ts = self.watch.ts.lock().unwrap().clone();
         let mut changed = ts != self.ts;
         self.ts = ts;
@@ -490,7 +505,18 @@ fn watch_tailscale(watch: Arc<Watch>) {
                 if changed {
                     watch.wake();
                 }
-                std::thread::sleep(if connected { Duration::from_secs(4) } else { Duration::from_millis(1500) });
+                // Often while you're looking (setting up, picking a computer); rarely otherwise.
+                let attentive = watch.attentive.load(std::sync::atomic::Ordering::Relaxed);
+                let wait = match (connected, attentive) {
+                    (false, true) => Duration::from_millis(1500),
+                    (true, true) => Duration::from_secs(4),
+                    (false, false) => Duration::from_secs(15),
+                    (true, false) => Duration::from_secs(60),
+                };
+                let (lock, cvar) = &watch.nudge;
+                let nudged = lock.lock().unwrap();
+                let (mut nudged, _) = cvar.wait_timeout_while(nudged, wait, |n| !*n).unwrap();
+                *nudged = false;
             }
         })
         .expect("spawn tailscale");
@@ -498,9 +524,18 @@ fn watch_tailscale(watch: Arc<Watch>) {
 
 /// Runs the app: the home window (or the welcome steps), sharing, and the menus.
 pub fn run(minimized: bool, updated: bool) {
+    // Behind other apps' windows, the home window redraws 10 times a second at most rather than
+    // at every refresh (our gpui patch; set before any other thread starts).
+    // SAFETY: nothing else runs yet that could read the environment.
+    unsafe { std::env::set_var("GPUI_BACKGROUND_FPS", "10") };
     let settings = Settings::load();
     let (waker, mut woken) = futures::channel::mpsc::unbounded::<()>();
-    let watch = Arc::new(Watch { ts: Mutex::new(tailscale::state()), waker });
+    let watch = Arc::new(Watch {
+        ts: Mutex::new(tailscale::state()),
+        waker,
+        attentive: std::sync::atomic::AtomicBool::new(!minimized),
+        nudge: (Mutex::new(false), std::sync::Condvar::new()),
+    });
     watch_tailscale(watch.clone());
 
     ui::set_reduce_motion(!crate::platform::animations_enabled());
@@ -539,24 +574,38 @@ pub fn run(minimized: bool, updated: bool) {
                     true
                 });
                 cx.new(|cx| {
-                    cx.spawn(async move |this, cx| {
+                    // Something changed (Tailscale, someone asking to connect, an update): look now.
+                    cx.spawn_in(window, async move |this, cx| {
                         while woken.next().await.is_some() {
-                            if this.update(cx, |_: &mut Home, cx| cx.notify()).is_err() {
+                            if this
+                                .update_in(cx, |this: &mut Home, window, cx| {
+                                    this.tick(window, cx);
+                                    cx.notify();
+                                })
+                                .is_err()
+                            {
                                 break;
                             }
                         }
                     })
                     .detach();
+                    let attentive_watch = watch.clone();
                     cx.spawn_in(window, async move |this, cx| {
                         let mut last = Instant::now();
                         loop {
-                            // macOS: the sharing's main-thread work wants a short beat; else twice a second.
-                            let beat =
-                                if cfg!(target_os = "macos") { Duration::from_millis(8) } else { Duration::from_millis(500) };
+                            // Changes arrive by `woken` above; this beat is for timeouts and the
+                            // like: twice a second while you're looking, every 2 s otherwise.
+                            let attentive = attentive_watch.attentive.load(std::sync::atomic::Ordering::Relaxed);
+                            let every = if attentive { Duration::from_millis(500) } else { Duration::from_secs(2) };
+                            // macOS: while someone views this Mac, its main-thread work wants a short beat.
+                            #[cfg(target_os = "macos")]
+                            let beat = if host::macos::streaming() { Duration::from_millis(8) } else { every };
+                            #[cfg(not(target_os = "macos"))]
+                            let beat = every;
                             cx.background_executor().timer(beat).await;
                             #[cfg(target_os = "macos")]
                             host::macos::tick();
-                            if last.elapsed() < Duration::from_millis(400) {
+                            if last.elapsed() < every.mul_f32(0.8) {
                                 continue;
                             }
                             last = Instant::now();

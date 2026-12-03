@@ -103,6 +103,17 @@ When the network can't keep up with a burst (a big keyframe on a slow uplink), s
 Each chart is drawn from the viewer's `--stats-log` output by [`docs/charts/make_charts.py`](docs/charts/make_charts.py).
 To compare Deskbridge with other remote-desktop apps, measured the same way from pixels, see [Measuring latency](docs/LATENCY.md).
 
+### When idle
+
+Running in the background with sharing on and nobody connected, Deskbridge stays out of the way. On a Windows PC (RTX 5080, 240 Hz monitor), over 60 seconds each:
+
+| Home window | CPU | Memory |
+|---|---|---|
+| Minimized | under 0.01% of one core (too little to measure) | 64 MB |
+| Open, behind other windows | 0.03% of one core | 64 MB |
+
+It doesn't redraw while nothing changes, and it checks Tailscale every minute instead of every few seconds while its window isn't in front. It still answers at once when someone asks to connect.
+
 ## Compared with other remote-desktop tools
 
 <div align="center">
