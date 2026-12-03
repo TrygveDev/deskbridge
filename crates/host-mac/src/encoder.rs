@@ -4,8 +4,10 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_media::{
@@ -28,6 +30,26 @@ struct Output {
     codec: Codec,
     sink: Sink,
     buf: Mutex<(Vec<u8>, Vec<u8>)>,
+    /// Frames handed to VideoToolbox and not yet out of the callback (encoded and sent).
+    in_flight: Mutex<u32>,
+    idle: Condvar,
+}
+
+impl Output {
+    fn done(&self) {
+        let mut n = self.in_flight.lock().unwrap();
+        *n = n.saturating_sub(1);
+        self.idle.notify_all();
+    }
+}
+
+/// Marks a frame done when the output callback returns, however it returns.
+struct Done<'a>(&'a Output);
+
+impl Drop for Done<'_> {
+    fn drop(&mut self) {
+        self.0.done();
+    }
 }
 
 pub struct Encoder {
@@ -57,7 +79,13 @@ fn number(v: i32) -> CFRetained<CFNumber> {
 
 impl Encoder {
     pub fn new(codec: Codec, width: u32, height: u32, fps: u32, kbps: u32, sink: Sink) -> Result<Encoder, String> {
-        let output = Box::new(Output { codec, sink, buf: Mutex::new((Vec::new(), Vec::new())) });
+        let output = Box::new(Output {
+            codec,
+            sink,
+            buf: Mutex::new((Vec::new(), Vec::new())),
+            in_flight: Mutex::new(0),
+            idle: Condvar::new(),
+        });
         let codec_type = match codec {
             Codec::Hevc => kCMVideoCodecType_HEVC,
             Codec::H264 => kCMVideoCodecType_H264,
@@ -149,6 +177,7 @@ impl Encoder {
         let n = self.frame_no.fetch_add(1, Ordering::Relaxed);
         let pts = unsafe { CMTime::new(n, self.fps.max(1)) };
         let force = self.force_key.swap(false, Ordering::Relaxed);
+        *self._output.in_flight.lock().unwrap() += 1;
         let props = force.then(|| unsafe {
             CFDictionary::<CFString, CFType>::from_slices(
                 &[kVTEncodeFrameOptionKey_ForceKeyFrame],
@@ -168,7 +197,92 @@ impl Encoder {
         if status != 0 {
             eprintln!("encode failed: {status}");
             self.force_key.store(true, Ordering::Relaxed);
+            // No callback comes for it.
+            self._output.done();
         }
+    }
+
+    /// Waits (up to `timeout`) until every frame given to the encoder has been encoded and sent.
+    fn wait_idle(&self, timeout: Duration) {
+        let n = self._output.in_flight.lock().unwrap();
+        let _ = self._output.idle.wait_timeout_while(n, timeout, |n| *n > 0);
+    }
+}
+
+/// A captured frame on its way to the encoder.
+struct Frame(CFRetained<CVImageBuffer>, u64);
+
+// Image buffers are IOSurface-backed and fine to hand between threads.
+unsafe impl Send for Frame {}
+
+struct Feed {
+    /// The newest frame not yet encoded, and whether to stop.
+    next: Mutex<(Option<Frame>, bool)>,
+    wake: Condvar,
+}
+
+/// Feeds the encoder one frame at a time, always the newest. When frames come faster than the
+/// encoder and the network take them (fast motion at 120 fps can outrun the encoder at
+/// 2560×1440), the older ones are dropped rather than queued: queued, every frame shown on
+/// the PC was several frames old, and dragging a window lagged behind the pointer.
+pub struct Feeder {
+    feed: Arc<Feed>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Feeder {
+    pub fn new(encoder: Arc<Encoder>) -> Feeder {
+        let feed = Arc::new(Feed { next: Mutex::new((None, false)), wake: Condvar::new() });
+        let f = feed.clone();
+        let thread = std::thread::Builder::new()
+            .name("macbridge-encode".into())
+            .spawn(move || {
+                loop {
+                    let frame = {
+                        let mut next = f.next.lock().unwrap();
+                        loop {
+                            if next.1 {
+                                return;
+                            }
+                            if let Some(frame) = next.0.take() {
+                                break frame;
+                            }
+                            next = f.wake.wait(next).unwrap();
+                        }
+                    };
+                    encoder.encode(&frame.0, frame.1);
+                    // Frames arriving meanwhile replace each other; the newest goes next.
+                    encoder.wait_idle(Duration::from_millis(250));
+                }
+            })
+            .expect("spawn encoder feed");
+        Feeder { feed, thread: Some(thread) }
+    }
+
+    /// The handle the capture gives its frames to.
+    pub fn input(&self) -> FeedInput {
+        FeedInput(self.feed.clone())
+    }
+}
+
+impl Drop for Feeder {
+    fn drop(&mut self) {
+        self.feed.next.lock().unwrap().1 = true;
+        self.feed.wake.notify_all();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+pub struct FeedInput(Arc<Feed>);
+
+impl FeedInput {
+    /// A new frame, captured at `capture_us`: it replaces any frame still waiting.
+    pub fn push(&self, image: &CVImageBuffer, capture_us: u64) {
+        let frame = Frame(unsafe { CFRetained::retain(NonNull::from(image)) }, capture_us);
+        self.0.next.lock().unwrap().0 = Some(frame);
+        self.0.wake.notify_one();
     }
 }
 
@@ -219,10 +333,14 @@ unsafe extern "C-unwind" fn output_callback(
     _flags: VTEncodeInfoFlags,
     sample: *mut CMSampleBuffer,
 ) {
-    if status != 0 || sample.is_null() || refcon.is_null() {
+    if refcon.is_null() {
         return;
     }
     let out = unsafe { &*(refcon as *const Output) };
+    let _done = Done(out);
+    if status != 0 || sample.is_null() {
+        return;
+    }
     let sample = unsafe { &*sample };
     let capture_us = source_refcon as usize as u64;
     let Some(block) = (unsafe { sample.data_buffer() }) else { return };

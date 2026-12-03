@@ -45,7 +45,7 @@ mod host {
     use proto::{Arrangement, DEFAULT_PORT, InputEvent, Mode};
 
     use crate::capture::{self, Capture, Display};
-    use crate::encoder::Encoder;
+    use crate::encoder::{Encoder, Feeder};
     use crate::input::{self, Injector};
     use crate::layout;
     use crate::sound::{self, Mute};
@@ -99,6 +99,8 @@ mod host {
     struct Running {
         // Capture first: it feeds the encoder.
         _capture: Capture,
+        // Then the feeder, which hands the encoder the newest frame.
+        _feeder: Feeder,
         encoder: Arc<Encoder>,
     }
 
@@ -204,7 +206,8 @@ mod host {
                     session.send_frame(data, key, capture_us);
                 }),
             )?);
-            let enc = encoder.clone();
+            let feeder = Feeder::new(encoder.clone());
+            let feed = feeder.input();
             let session = self.session.clone();
             let capture = capture::start(
                 &display,
@@ -215,7 +218,7 @@ mod host {
                 Box::new(move |sample| unsafe {
                     if let Some(image) = sample.image_buffer() {
                         let pts = sample.presentation_time_stamp();
-                        enc.encode(&image, time_us(pts.value, pts.timescale));
+                        feed.push(&image, time_us(pts.value, pts.timescale));
                     }
                 }),
                 Box::new(move |sample| {
@@ -226,7 +229,7 @@ mod host {
                     }
                 }),
             )?;
-            *self.running.lock().unwrap() = Some(Running { _capture: capture, encoder });
+            *self.running.lock().unwrap() = Some(Running { _capture: capture, _feeder: feeder, encoder });
             Ok(StreamInfo { codec: req.codec, mode, modes })
         }
 
