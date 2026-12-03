@@ -163,6 +163,38 @@ fn frame(hwnd: HWND) -> (i32, i32) {
     ((w.right - w.left) - (c.right - c.left), (w.bottom - w.top) - (c.bottom - c.top))
 }
 
+/// How wide the frame's handles are, in logical pixels: the edges move the window, the
+/// corners resize it (keeping the picture's shape).
+const EDGE_GRAB: i32 = 8;
+const CORNER_GRAB: i32 = 24;
+
+/// The window part at `p` (client pixels): a corner resizes, an edge moves the window, the
+/// rest is the picture. `hit` is what the window would say by itself (its resize borders
+/// lie partly outside the client area).
+fn frame_hit(hwnd: HWND, p: POINT, hit: u32) -> u32 {
+    let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96) as i32;
+    let (edge, corner) = (EDGE_GRAB * scale / 96, CORNER_GRAB * scale / 96);
+    let mut c = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut c);
+    }
+    let (w, h) = (c.right, c.bottom);
+    let (left, right) = (p.x < corner, p.x >= w - corner);
+    let (top, bottom) = (p.y < corner, p.y >= h - corner);
+    let near_edge = p.x < edge || p.x >= w - edge || p.y < edge || p.y >= h - edge;
+    let outside = p.x < 0 || p.y < 0 || p.x >= w || p.y >= h;
+    if !near_edge && !outside {
+        return hit;
+    }
+    match (left, right, top, bottom) {
+        (true, _, true, _) => HTTOPLEFT,
+        (_, true, true, _) => HTTOPRIGHT,
+        (true, _, _, true) => HTBOTTOMLEFT,
+        (_, true, _, true) => HTBOTTOMRIGHT,
+        _ => HTCAPTION,
+    }
+}
+
 /// Reshapes a window rect being dragged by `edge` to the picture's shape: the side dragged
 /// leads, the other follows.
 fn fit_sizing(hwnd: HWND, edge: u32, r: &mut RECT) {
@@ -264,16 +296,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             WM_NCHITTEST => {
                 let hit = CallWindowProcW(prev, hwnd, msg, wparam, lparam);
-                if hit.0 as u32 == HTCLIENT && !is_fullscreen(hwnd) {
-                    let mut p = POINT { x: client_point(lparam).0, y: client_point(lparam).1 };
-                    let _ = ScreenToClient(hwnd, &mut p);
-                    if inside(&GRIP, p.x, p.y) {
-                        return LRESULT(HTCAPTION as isize);
-                    }
+                if is_fullscreen(hwnd) || IsZoomed(hwnd).as_bool() {
+                    return hit;
                 }
-                return hit;
+                let mut p = POINT { x: client_point(lparam).0, y: client_point(lparam).1 };
+                let _ = ScreenToClient(hwnd, &mut p);
+                if hit.0 as u32 == HTCLIENT && inside(&GRIP, p.x, p.y) {
+                    return LRESULT(HTCAPTION as isize);
+                }
+                return LRESULT(frame_hit(hwnd, p, hit.0 as u32) as isize);
             }
-            WM_NCLBUTTONDOWN if wparam.0 as u32 == HTCAPTION => return DefWindowProcW(hwnd, msg, wparam, lparam),
+            // Moving and resizing are Windows' own (gpui would take a press inside the picture).
+            WM_NCLBUTTONDOWN
+                if matches!(wparam.0 as u32, HTCAPTION | HTTOPLEFT | HTTOPRIGHT | HTBOTTOMLEFT | HTBOTTOMRIGHT) =>
+            {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
             WM_NCLBUTTONDBLCLK if wparam.0 as u32 == HTCAPTION => return LRESULT(0),
             WM_MOUSEMOVE => {
                 let (x, y) = client_point(lparam);
@@ -329,6 +367,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if BUTTONS.load(Ordering::Relaxed) != 0 {
                     release_buttons();
                 }
+            }
+            // The edges move the window, the corners resize it: say so with the pointer.
+            WM_SETCURSOR if matches!((lparam.0 & 0xFFFF) as u32, HTCAPTION | HTTOPLEFT | HTTOPRIGHT | HTBOTTOMLEFT | HTBOTTOMRIGHT) => {
+                let shape = match (lparam.0 & 0xFFFF) as u32 {
+                    HTTOPLEFT | HTBOTTOMRIGHT => IDC_SIZENWSE,
+                    HTTOPRIGHT | HTBOTTOMLEFT => IDC_SIZENESW,
+                    _ => IDC_SIZEALL,
+                };
+                if let Ok(c) = LoadCursorW(None, shape) {
+                    SetCursor(Some(c));
+                }
+                return LRESULT(1);
             }
             WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
                 if let Some((x, y)) = cursor_client()
