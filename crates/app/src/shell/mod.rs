@@ -9,7 +9,7 @@ mod prompts;
 mod updates;
 
 use std::collections::HashMap;
-use std::process::{Child, Command};
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -67,12 +67,34 @@ enum Page {
 struct Watch {
     ts: Mutex<Ts>,
     waker: futures::channel::mpsc::UnboundedSender<()>,
+    /// The home window is in front: look at Tailscale often. Behind other windows or
+    /// minimized, rarely (each look runs the tailscale CLI).
+    attentive: std::sync::atomic::AtomicBool,
+    /// Look now (the window just came to the front).
+    nudge: (Mutex<bool>, std::sync::Condvar),
 }
 
 impl Watch {
     fn wake(&self) {
         let _ = self.waker.unbounded_send(());
     }
+
+    fn nudge(&self) {
+        *self.nudge.0.lock().unwrap() = true;
+        self.nudge.1.notify_one();
+    }
+}
+
+/// After installing Tailscale for you: what's still to do, done as soon as it can be.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum AfterInstall {
+    Nothing,
+    /// The installer is running.
+    Waiting,
+    /// Installed: start the app if it isn't running.
+    Open,
+    /// Started: sign in once it asks.
+    SignIn,
 }
 
 /// A short message at the bottom of the window.
@@ -94,8 +116,10 @@ struct Home {
     approval: Option<(u64, WindowHandle<Approval>)>,
     banner: Option<WindowHandle<Banner>>,
     menu_open: bool,
-    /// Tailscale being installed (Windows, winget), and when we asked to sign in.
-    installing: Option<Child>,
+    /// Tailscale being installed for you, and what's left to do after (open it, sign in).
+    ts_installer: crate::tailscale_setup::Installer,
+    after_install: AfterInstall,
+    /// When we asked to sign in.
     signing_in: Option<Instant>,
     opened_login: bool,
     toast: Option<Toast>,
@@ -222,6 +246,11 @@ impl Home {
 
     /// Twice a second: Tailscale's state, starting or stopping sharing, questions to ask.
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // In front: Tailscale is looked at often, and right away when the window comes forward.
+        let active = window.is_window_active();
+        if self.watch.attentive.swap(active, std::sync::atomic::Ordering::Relaxed) != active && active {
+            self.watch.nudge();
+        }
         let ts = self.watch.ts.lock().unwrap().clone();
         let mut changed = ts != self.ts;
         self.ts = ts;
@@ -231,12 +260,22 @@ impl Home {
             changed |= p != self.permissions;
             self.permissions = p;
         }
-        // Tailscale being installed: done when winget exits (the state follows by itself).
-        if let Some(child) = self.installing.as_mut()
-            && !matches!(child.try_wait(), Ok(None))
-        {
-            self.installing = None;
-            changed = true;
+        // Tailscale just installed: look at it now, then open it and sign in without more clicks.
+        if self.after_install == AfterInstall::Waiting && self.ts_installer.progress() == crate::tailscale_setup::Progress::Done {
+            self.after_install = AfterInstall::Open;
+            self.watch.nudge();
+        }
+        match (self.after_install, &self.ts) {
+            (AfterInstall::Open, Ts::Stopped) => {
+                tailscale::open_app();
+                self.after_install = AfterInstall::SignIn;
+            }
+            (AfterInstall::Open | AfterInstall::SignIn, Ts::NeedsLogin { .. }) => {
+                self.after_install = AfterInstall::Nothing;
+                self.sign_in(cx);
+            }
+            (_, Ts::Running(_)) => self.after_install = AfterInstall::Nothing,
+            _ => {}
         }
         // Asked to sign in: open the sign-in page once Tailscale has one.
         if let (Some(at), Ts::NeedsLogin { url: Some(url) }) = (self.signing_in, &self.ts)
@@ -405,12 +444,12 @@ impl Home {
     // Tailscale setup actions.
 
     fn install_tailscale(&mut self, cx: &mut Context<Self>) {
-        match tailscale::install() {
-            Some(child) => {
-                self.installing = Some(child);
-                cx.notify();
-            }
-            None => cx.open_url(tailscale::download_url()),
+        if crate::tailscale_setup::can_install() {
+            self.ts_installer.start();
+            self.after_install = AfterInstall::Waiting;
+            cx.notify();
+        } else {
+            cx.open_url(tailscale::download_url());
         }
     }
 
@@ -490,7 +529,18 @@ fn watch_tailscale(watch: Arc<Watch>) {
                 if changed {
                     watch.wake();
                 }
-                std::thread::sleep(if connected { Duration::from_secs(4) } else { Duration::from_millis(1500) });
+                // Often while you're looking (setting up, picking a computer); rarely otherwise.
+                let attentive = watch.attentive.load(std::sync::atomic::Ordering::Relaxed);
+                let wait = match (connected, attentive) {
+                    (false, true) => Duration::from_millis(1500),
+                    (true, true) => Duration::from_secs(4),
+                    (false, false) => Duration::from_secs(15),
+                    (true, false) => Duration::from_secs(60),
+                };
+                let (lock, cvar) = &watch.nudge;
+                let nudged = lock.lock().unwrap();
+                let (mut nudged, _) = cvar.wait_timeout_while(nudged, wait, |n| !*n).unwrap();
+                *nudged = false;
             }
         })
         .expect("spawn tailscale");
@@ -498,9 +548,18 @@ fn watch_tailscale(watch: Arc<Watch>) {
 
 /// Runs the app: the home window (or the welcome steps), sharing, and the menus.
 pub fn run(minimized: bool, updated: bool) {
+    // Behind other apps' windows, the home window redraws 10 times a second at most rather than
+    // at every refresh (our gpui patch; set before any other thread starts).
+    // SAFETY: nothing else runs yet that could read the environment.
+    unsafe { std::env::set_var("GPUI_BACKGROUND_FPS", "10") };
     let settings = Settings::load();
     let (waker, mut woken) = futures::channel::mpsc::unbounded::<()>();
-    let watch = Arc::new(Watch { ts: Mutex::new(tailscale::state()), waker });
+    let watch = Arc::new(Watch {
+        ts: Mutex::new(tailscale::state()),
+        waker,
+        attentive: std::sync::atomic::AtomicBool::new(!minimized),
+        nudge: (Mutex::new(false), std::sync::Condvar::new()),
+    });
     watch_tailscale(watch.clone());
 
     ui::set_reduce_motion(!crate::platform::animations_enabled());
@@ -539,24 +598,38 @@ pub fn run(minimized: bool, updated: bool) {
                     true
                 });
                 cx.new(|cx| {
-                    cx.spawn(async move |this, cx| {
+                    // Something changed (Tailscale, someone asking to connect, an update): look now.
+                    cx.spawn_in(window, async move |this, cx| {
                         while woken.next().await.is_some() {
-                            if this.update(cx, |_: &mut Home, cx| cx.notify()).is_err() {
+                            if this
+                                .update_in(cx, |this: &mut Home, window, cx| {
+                                    this.tick(window, cx);
+                                    cx.notify();
+                                })
+                                .is_err()
+                            {
                                 break;
                             }
                         }
                     })
                     .detach();
+                    let attentive_watch = watch.clone();
                     cx.spawn_in(window, async move |this, cx| {
                         let mut last = Instant::now();
                         loop {
-                            // macOS: the sharing's main-thread work wants a short beat; else twice a second.
-                            let beat =
-                                if cfg!(target_os = "macos") { Duration::from_millis(8) } else { Duration::from_millis(500) };
+                            // Changes arrive by `woken` above; this beat is for timeouts and the
+                            // like: twice a second while you're looking, every 2 s otherwise.
+                            let attentive = attentive_watch.attentive.load(std::sync::atomic::Ordering::Relaxed);
+                            let every = if attentive { Duration::from_millis(500) } else { Duration::from_secs(2) };
+                            // macOS: while someone views this Mac, its main-thread work wants a short beat.
+                            #[cfg(target_os = "macos")]
+                            let beat = if host::macos::streaming() { Duration::from_millis(8) } else { every };
+                            #[cfg(not(target_os = "macos"))]
+                            let beat = every;
                             cx.background_executor().timer(beat).await;
                             #[cfg(target_os = "macos")]
                             host::macos::tick();
-                            if last.elapsed() < Duration::from_millis(400) {
+                            if last.elapsed() < every.mul_f32(0.8) {
                                 continue;
                             }
                             last = Instant::now();
@@ -595,7 +668,11 @@ pub fn run(minimized: bool, updated: bool) {
                         approval: None,
                         banner: None,
                         menu_open: false,
-                        installing: None,
+                        ts_installer: {
+                            let watch = watch.clone();
+                            crate::tailscale_setup::Installer::new(Arc::new(move || watch.wake()))
+                        },
+                        after_install: AfterInstall::Nothing,
                         signing_in: None,
                         opened_login: false,
                         toast: None,

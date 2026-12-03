@@ -12,7 +12,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-555)
 
-[**Download**](https://github.com/TrygveDev/deskbridge/releases/latest) · [How it works](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
+[**Download**](https://github.com/TrygveDev/deskbridge/releases/latest) · [**Step-by-step guide**](docs/GETTING-STARTED.md) · [How it works](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
 
 <img src="docs/images/home.png" width="860" alt="Deskbridge's home window: this computer's sharing settings on the left, the computers on your tailnet on the right">
 
@@ -48,8 +48,9 @@ Remote-desktop apps either send your screen through someone else's servers, or m
 
 ## Setting up
 
-1. **Install Tailscale** on both computers and sign in with the same account: [tailscale.com/download](https://tailscale.com/download). It's free for personal use.
-2. **Install Deskbridge** on both from the [latest release](https://github.com/TrygveDev/deskbridge/releases/latest):
+New to this, or no Tailscale yet? The [step-by-step guide](docs/GETTING-STARTED.md) walks through it in plain words. Deskbridge installs Tailscale for you.
+
+1. **Install Deskbridge** on each computer from the [latest release](https://github.com/TrygveDev/deskbridge/releases/latest):
 
    | OS | Download | Notes |
    |---|---|---|
@@ -57,12 +58,13 @@ Remote-desktop apps either send your screen through someone else's servers, or m
    | **macOS 13+** | `Deskbridge-…-macos-universal.dmg` | Drag to Applications. The first time you share, allow **Screen Recording** and **Accessibility**. |
    | **Ubuntu / Debian** | `deskbridge_…_amd64.deb` | `sudo apt install ./deskbridge_…_amd64.deb` |
 
-3. **Open Deskbridge.** The welcome steps check Tailscale, and on a Mac the permissions.
+2. **Open Deskbridge** and click **Set up this computer**. If Tailscale isn't there, click **Install Tailscale**: Deskbridge downloads and installs it, then opens Tailscale's sign-in. Sign in with Google, Microsoft, Apple or GitHub, using **the same account on every computer**. On a Mac, the welcome steps also ask for the two permissions sharing needs.
+3. To set up the next computer, click **Email me the link** in the welcome steps, and open the link there.
 4. On the computer you want to use: leave **Allow remote control** on.
 5. On the computer you're sitting at: click **Connect** next to it. The other computer asks whether to let you in; click **Allow** there (or **Always allow** for your own devices).
 
 <div align="center">
-<img src="docs/images/tailscale.png" width="420" alt="The welcome step that checks Tailscale is connected"> <img src="docs/images/approval.png" width="420" alt="The question when someone connects: Allow, Always allow or Deny">
+<img src="docs/images/tailscale.png" width="420" alt="The welcome step that installs Tailscale with one click and says what happens next"> <img src="docs/images/approval.png" width="420" alt="The question when someone connects: Allow, Always allow or Deny">
 </div>
 
 ### Updates
@@ -102,6 +104,17 @@ When the network can't keep up with a burst (a big keyframe on a slow uplink), s
 
 Each chart is drawn from the viewer's `--stats-log` output by [`docs/charts/make_charts.py`](docs/charts/make_charts.py).
 To compare Deskbridge with other remote-desktop apps, measured the same way from pixels, see [Measuring latency](docs/LATENCY.md).
+
+### When idle
+
+Running in the background with sharing on and nobody connected, Deskbridge stays out of the way. On a Windows PC (RTX 5080, 240 Hz monitor), over 60 seconds each:
+
+| Home window | CPU | Memory |
+|---|---|---|
+| Minimized | under 0.01% of one core (too little to measure) | 64 MB |
+| Open, behind other windows | 0.03% of one core | 64 MB |
+
+It doesn't redraw while nothing changes, and it checks Tailscale every minute instead of every few seconds while its window isn't in front. It still answers at once when someone asks to connect.
 
 ## Compared with other remote-desktop tools
 

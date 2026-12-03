@@ -359,6 +359,11 @@ pub fn stopped() {
 
 /// The main thread's part, every few ms while sharing: the keyboard layout (to type a PC's
 /// symbols), the clipboard, and the pointer's shape.
+/// Someone is viewing this Mac: `tick` wants a short beat (pointer shapes, clipboard).
+pub fn streaming() -> bool {
+    MAIN.lock().unwrap().as_ref().is_some_and(|m| m.session.streaming())
+}
+
 pub fn tick() {
     let mut main = MAIN.lock().unwrap();
     let Some(m) = main.as_mut() else { return };

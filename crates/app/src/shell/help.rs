@@ -127,6 +127,9 @@ impl Home {
                             .flex()
                             .gap(px(8.))
                             .pt(px(22.))
+                            .child(self.control("help-guide", ui::button("help-guide", "Step-by-step guide", true), cx, move |_, _, cx| {
+                                cx.open_url(&format!("{repo}/blob/main/docs/GETTING-STARTED.md"))
+                            }))
                             .child(self.control("help-web", ui::button("help-web", "Open the website", false), cx, move |_, _, cx| cx.open_url(repo)))
                             .child(self.control("help-issue", ui::button("help-issue", "Report a problem", false), cx, move |_, _, cx| {
                                 cx.open_url(&format!("{repo}/issues/new/choose"))

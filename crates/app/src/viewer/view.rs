@@ -725,14 +725,14 @@ impl Viewer {
     }
 
     fn on_key(&mut self, name: &str, down: bool) -> bool {
-        if platform::NATIVE_INPUT {
+        if platform::NATIVE_KEYS {
             return false;
         }
         keys::from_name(name).is_some_and(|u| input::key(u, down))
     }
 
     fn on_modifiers(&mut self, m: &Modifiers) {
-        if platform::NATIVE_INPUT {
+        if platform::NATIVE_KEYS {
             return;
         }
         let old = self.modifiers;

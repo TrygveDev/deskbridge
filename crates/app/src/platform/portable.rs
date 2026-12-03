@@ -1,7 +1,7 @@
 //! Viewer pieces that work wherever gpui does: input from gpui's events, no native hooks.
-//! The macOS and Linux modules build on these and replace what they do better natively.
+//! The Linux module builds on these and replaces what it does better natively.
 
-// Linux has its own `Native` and clipboard now; macOS still uses these.
+// Linux has its own `Native` and clipboard now (and macOS its own of everything).
 #![cfg_attr(target_os = "linux", allow(dead_code))]
 
 use std::sync::Arc;

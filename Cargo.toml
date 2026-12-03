@@ -27,3 +27,6 @@ codegen-units = 1
 # (ENOATTR is gone there; it is ENODATA). A copy with that one line fixed.
 [patch.crates-io]
 xattr = { path = "third_party/xattr-0.2.3" }
+# gpui 0.2.2 with one change (Windows): it stops waking the app at every screen refresh while
+# its windows are hidden, minimized or (optionally) behind other apps. See third_party/README.md.
+gpui = { path = "third_party/gpui-0.2.2" }

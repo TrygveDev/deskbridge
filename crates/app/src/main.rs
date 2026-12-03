@@ -20,6 +20,7 @@ mod platform;
 mod settings;
 mod shell;
 mod tailscale;
+mod tailscale_setup;
 mod ui;
 mod update;
 mod viewer;

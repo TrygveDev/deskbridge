@@ -113,8 +113,11 @@ fn status_json() -> Result<serde_json::Value> {
 
 /// Where Tailscale stands here.
 pub fn state() -> State {
-    if std::env::var_os("DESKBRIDGE_DEMO").is_some() {
-        return demo();
+    match std::env::var("DESKBRIDGE_DEMO").as_deref() {
+        Ok("no-tailscale") => return State::NotInstalled,
+        Ok("sign-in") => return State::NeedsLogin { url: None },
+        Ok(_) => return demo(),
+        Err(_) => {}
     }
     if cli_path().is_none() {
         return State::NotInstalled;
@@ -300,40 +303,39 @@ pub fn sign_in() {
         let _ = Command::new("open").args(["-a", "Tailscale"]).spawn();
         return;
     }
+    if cfg!(target_os = "linux") {
+        // `tailscale up` needs root unless this user is Tailscale's operator. If it's refused,
+        // ask for the password once (pkexec) and make this user the operator while at it.
+        std::thread::spawn(|| {
+            let Ok(mut c) = cli() else { return };
+            let Ok(out) = c.arg("up").output() else { return };
+            let err = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+            if !out.status.success() && (err.contains("denied") || err.contains("operator") || err.contains("sudo")) {
+                let user = std::env::var("USER").unwrap_or_default();
+                if let Some(path) = cli_path() {
+                    let _ = Command::new("pkexec").arg(path).args(["up", &format!("--operator={user}")]).status();
+                }
+            }
+        });
+        return;
+    }
     if let Ok(mut c) = cli() {
         // `tailscale up` prints a login URL and opens it; on Windows the tray app does the rest.
         let _ = c.arg("up").spawn();
     }
 }
 
+/// Whether Deskbridge can start Tailscale's sign-in itself (Linux: with the system's password
+/// prompt, if this user isn't Tailscale's operator yet).
+pub fn can_sign_in() -> bool {
+    !cfg!(target_os = "linux")
+        || std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("pkexec").is_file()))
+}
+
 /// Tailscale in the Mac App Store.
 pub const APP_STORE: &str = "macappstore://apps.apple.com/app/tailscale/id1475387142";
 
-/// Installs Tailscale where we can drive the OS's package manager: winget on Windows (it
-/// shows Windows' own permission prompt). None: send the user to the download page.
-pub fn install() -> Option<std::process::Child> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let mut probe = Command::new("winget");
-    probe.arg("--version");
-    no_window(&mut probe);
-    probe.output().ok().filter(|o| o.status.success())?;
-    let mut c = Command::new("winget");
-    c.args([
-        "install",
-        "--id",
-        "tailscale.tailscale",
-        "--exact",
-        "--silent",
-        "--accept-package-agreements",
-        "--accept-source-agreements",
-    ]);
-    no_window(&mut c);
-    c.spawn().ok()
-}
-
-/// Starts the Tailscale app (it's installed but not running).
+/// Starts the Tailscale app (it's installed but not running), or on Linux its service.
 pub fn open_app() {
     if cfg!(target_os = "macos") {
         let _ = Command::new("open").args(["-a", "Tailscale"]).spawn();
@@ -342,6 +344,11 @@ pub fn open_app() {
         if gui.exists() {
             let _ = Command::new(gui).spawn();
         }
+    } else {
+        // Linux: start its service, with the system's password prompt.
+        std::thread::spawn(|| {
+            let _ = Command::new("pkexec").args(["systemctl", "enable", "--now", "tailscaled"]).status();
+        });
     }
 }
 
