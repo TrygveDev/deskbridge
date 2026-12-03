@@ -7,6 +7,7 @@ use gpui::{Context, FontWeight, IntoElement, ParentElement, Styled, div, px, rgb
 
 use super::{Home, Step, os_icon, os_label};
 use crate::tailscale::{self, State as Ts};
+use crate::tailscale_setup::Progress;
 use crate::ui;
 
 const LINUX_INSTALL: &str = "curl -fsSL https://tailscale.com/install.sh | sh";
@@ -111,65 +112,122 @@ impl Home {
     }
 
     fn step_tailscale(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let installing = self.installing.is_some();
-        let status: gpui::AnyElement = match &self.ts {
-            Ts::Running(s) => div()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .child(ui::tile("check", ui::GREEN))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(ui::subtitle(format!("Connected as {}", if s.user.is_empty() { &s.me.name } else { &s.user })))
-                        .child(ui::body(format!(
-                            "This computer is \"{}\" on {}.",
-                            s.me.name,
-                            if s.tailnet.is_empty() { "your tailnet" } else { &s.tailnet }
-                        ))),
-                )
-                .into_any_element(),
-            other => {
-                let (headline, detail): (&str, String) = match other {
-                    Ts::NotInstalled if installing => ("Installing Tailscale…", "Windows may ask for permission. This takes a minute.".into()),
-                    Ts::NotInstalled => ("Install Tailscale", "Free for personal use. Sign in with Google, Microsoft, GitHub or Apple.".into()),
-                    Ts::Stopped => ("Start Tailscale", "It's installed but not running.".into()),
-                    _ => ("Sign in to Tailscale", "Use the same account on every computer you want to use together.".into()),
-                };
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(div().size(px(36.)).flex().items_center().justify_center().rounded(px(9.)).bg(rgba(0xf5a52422)).child(ui::spinner("ts-wait", 18., ui::AMBER)))
-                    .child(div().flex().flex_col().flex_1().min_w(px(0.)).child(ui::subtitle(headline)).child(ui::body(detail)))
-                    .into_any_element()
+        let progress = self.ts_installer.progress();
+        let waiting_login = self.signing_in.is_some() && matches!(self.ts, Ts::NeedsLogin { .. });
+        // Where things stand, in one line, with a mark that says whether it's done.
+        let (done, headline, detail): (bool, String, String) = match (&self.ts, &progress) {
+            (Ts::Running(s), _) => (
+                true,
+                format!("Connected as {}", if s.user.is_empty() { &s.me.name } else { &s.user }),
+                format!("This computer is \"{}\" on {}.", s.me.name, if s.tailnet.is_empty() { "your tailnet" } else { &s.tailnet }),
+            ),
+            (Ts::NotInstalled, Progress::Downloading { done, total }) => (
+                false,
+                "Downloading Tailscale…".into(),
+                if *total > 0 { format!("{} of {} MB", done / 1_000_000, total / 1_000_000) } else { "From tailscale.com".into() },
+            ),
+            (Ts::NotInstalled, Progress::Installing) => (false, "Installing Tailscale…".into(), installing_hint().into()),
+            (Ts::NotInstalled, Progress::Done) if cfg!(target_os = "macos") => {
+                (false, "Finish in the installer window".into(), "Then come back here. This page moves on by itself.".into())
             }
+            (Ts::NotInstalled, Progress::Done) => (false, "Almost there…".into(), "Waiting for Tailscale to start.".into()),
+            (Ts::NotInstalled, _) => (false, "Tailscale isn't on this computer yet".into(), "It's free for personal use.".into()),
+            (Ts::Stopped, _) => (false, "Tailscale is installed, but not running".into(), "Open it, and Deskbridge takes it from there.".into()),
+            (Ts::NeedsLogin { .. }, _) if waiting_login => (
+                false,
+                "Finish signing in, in your browser".into(),
+                "Pick Google, Microsoft, Apple or GitHub. This page moves on by itself.".into(),
+            ),
+            (Ts::NeedsLogin { .. }, _) => (false, "Sign in to Tailscale".into(), "Use the same account on every computer you want to use together.".into()),
+        };
+        let busy = matches!(progress, Progress::Downloading { .. } | Progress::Installing) || waiting_login;
+        let mark = if done {
+            ui::tile("check", ui::GREEN).into_any_element()
+        } else if busy {
+            div().size(px(36.)).flex().flex_none().items_center().justify_center().rounded(px(9.)).bg(rgba(0xffffff0f)).child(ui::spinner("ts-wait", 18., ui::MUTED)).into_any_element()
+        } else {
+            ui::tile("link", ui::MUTED).into_any_element()
+        };
+        let status = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(mark)
+            .child(div().flex().flex_col().flex_1().min_w(px(0.)).child(ui::subtitle(headline)).child(ui::body(detail)));
+        let bar = match progress {
+            Progress::Downloading { done, total } if total > 0 => Some(
+                div().h(px(4.)).w_full().rounded_full().bg(rgba(0xffffff1a)).child(
+                    div().h_full().rounded_full().bg(rgb(ui::ACCENT)).w(gpui::relative((done as f32 / total as f32).clamp(0.0, 1.0))),
+                ),
+            ),
+            _ => None,
+        };
+        let failed = match &progress {
+            Progress::Failed(e) if !matches!(self.ts, Ts::Running(_)) => Some(ui::body(e.clone()).text_color(rgb(ui::AMBER))),
+            _ => None,
         };
         let actions = self.tailscale_actions(cx);
+        let guide = (!done).then(|| self.tailscale_guide());
         div()
             .flex()
             .flex_col()
             .gap(px(14.))
             .child(ui::title("Connect your computers"))
             .child(ui::body(
-                "Deskbridge runs over Tailscale: a private network between your own devices, encrypted end to end. \
-                 Only devices signed in to your tailnet (or ones you share with) can ever reach this computer.",
+                "Deskbridge uses Tailscale, a free app that links your own computers privately, wherever they are. \
+                 You set it up once on each computer. Only your devices can reach each other.",
             ))
-            .child(ui::card().gap(px(14.)).child(status).children(actions))
-            .when(!matches!(self.ts, Ts::Running(_)), |d| {
-                d.child(div().text_size(px(12.)).text_color(rgb(ui::MUTED)).child("This page updates by itself once Tailscale is connected."))
-            })
+            .child(ui::card().gap(px(14.)).child(status).children(bar).children(failed).children(actions))
+            .children(guide)
+    }
+
+    /// The whole way through, numbered, so nothing comes as a surprise.
+    fn tailscale_guide(&self) -> gpui::Div {
+        let mut steps: Vec<String> = Vec::new();
+        let one_click = crate::tailscale_setup::can_install();
+        match &self.ts {
+            Ts::NotInstalled if one_click => {
+                steps.push(format!("Click Install Tailscale. {}", crate::tailscale_setup::how()));
+            }
+            Ts::NotInstalled if cfg!(target_os = "linux") => steps.push("Run the two commands above in a terminal.".into()),
+            Ts::NotInstalled => steps.push("Download Tailscale, open the file you get, and follow its steps.".into()),
+            Ts::Stopped if cfg!(target_os = "linux") => steps.push("Click Start Tailscale, and enter your password when asked.".into()),
+            Ts::Stopped => steps.push("Click Open Tailscale.".into()),
+            _ => {}
+        }
+        if cfg!(target_os = "macos") && matches!(self.ts, Ts::NotInstalled | Ts::Stopped) {
+            steps.push("When the Mac asks to allow a VPN configuration or a system extension, click Allow. That's Tailscale's private network.".into());
+        }
+        steps.push(
+            "Your browser opens Tailscale's sign-in. Sign in with Google, Microsoft, Apple or GitHub. No Tailscale account yet? \
+             Signing in makes one, free."
+                .into(),
+        );
+        steps.push("Come back here. This page notices by itself and moves on.".into());
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(4.))
+            .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(ui::MUTED)).child("What happens"))
+            .children(steps.into_iter().enumerate().map(|(i, t)| {
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(div().w(px(16.)).flex_none().text_size(px(13.)).text_color(rgb(ui::MUTED)).child(format!("{}.", i + 1)))
+                    .child(ui::body(t).flex_1().min_w(px(0.)))
+            }))
     }
 
     /// What to do next about Tailscale, for this OS.
     fn tailscale_actions(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let row = || div().flex().flex_wrap().gap(px(8.));
+        let busy = self.ts_installer.busy();
+        let one_click = crate::tailscale_setup::can_install();
         match &self.ts {
             Ts::Running(_) => None,
-            Ts::NotInstalled if cfg!(target_os = "linux") => Some(
+            Ts::NotInstalled if busy => None,
+            Ts::NotInstalled if cfg!(target_os = "linux") && !one_click => Some(
                 div()
                     .flex()
                     .flex_col()
@@ -180,19 +238,16 @@ impl Home {
                     .child(row().child(self.control("ts-dl", ui::button("ts-dl", "Other ways to install", false), cx, |_, _, cx| cx.open_url(tailscale::download_url())))),
             ),
             Ts::NotInstalled => {
-                let mut r = row();
+                let again = matches!(self.ts_installer.progress(), Progress::Failed(_));
+                let mut r = row().child(self.control("ts-install", ui::button("ts-install", if again { "Try again" } else { "Install Tailscale" }, true), cx, |this, _, cx| this.install_tailscale(cx)));
                 if cfg!(target_os = "macos") {
-                    r = r
-                        .child(self.control("ts-store", ui::button("ts-store", "Get it from the App Store", true), cx, |_, _, cx| cx.open_url(tailscale::APP_STORE)))
-                        .child(self.control("ts-dl", ui::button("ts-dl", "Download", false), cx, |_, _, cx| cx.open_url(tailscale::download_url())));
-                } else if self.installing.is_none() {
-                    r = r
-                        .child(self.control("ts-install", ui::button("ts-install", "Install Tailscale", true), cx, |this, _, cx| this.install_tailscale(cx)))
-                        .child(self.control("ts-dl", ui::button("ts-dl", "Download instead", false), cx, |_, _, cx| cx.open_url(tailscale::download_url())));
+                    r = r.child(self.control("ts-store", ui::button("ts-store", "Use the App Store instead", false), cx, |_, _, cx| cx.open_url(tailscale::APP_STORE)));
+                } else {
+                    r = r.child(self.control("ts-dl", ui::button("ts-dl", "Download it myself", false), cx, |_, _, cx| cx.open_url(tailscale::download_url())));
                 }
                 Some(r)
             }
-            Ts::Stopped if cfg!(target_os = "linux") => Some(
+            Ts::Stopped if cfg!(target_os = "linux") && !tailscale::can_sign_in() => Some(
                 div()
                     .flex()
                     .flex_col()
@@ -200,8 +255,15 @@ impl Home {
                     .child(ui::body("Start its service:"))
                     .child(self.copyable("cmd-start", "sudo systemctl enable --now tailscaled", cx)),
             ),
-            Ts::Stopped => Some(row().child(self.control("ts-open", ui::button("ts-open", "Open Tailscale", true), cx, |_, _, _| tailscale::open_app()))),
-            Ts::NeedsLogin { .. } if cfg!(target_os = "linux") => Some(
+            Ts::Stopped => {
+                let label = if cfg!(target_os = "linux") { "Start Tailscale" } else { "Open Tailscale" };
+                Some(row().child(self.control("ts-open", ui::button("ts-open", label, true), cx, |this, _, _| {
+                    tailscale::open_app();
+                    // Once it's running, sign in without another click.
+                    this.after_install = super::AfterInstall::SignIn;
+                })))
+            }
+            Ts::NeedsLogin { .. } if cfg!(target_os = "linux") && !tailscale::can_sign_in() => Some(
                 div()
                     .flex()
                     .flex_col()
@@ -209,7 +271,11 @@ impl Home {
                     .child(ui::body("Sign in from a terminal (this also lets Deskbridge manage Tailscale without sudo):"))
                     .child(self.copyable("cmd-up", LINUX_UP, cx)),
             ),
-            Ts::NeedsLogin { .. } => Some(row().child(self.control("ts-login", ui::button("ts-login", "Sign in", true), cx, |this, _, cx| this.sign_in(cx)))),
+            Ts::NeedsLogin { .. } => {
+                let label = if self.signing_in.is_some() { "Open the sign-in page again" } else { "Sign in" };
+                let primary = self.signing_in.is_none();
+                Some(row().child(self.control("ts-login", ui::button("ts-login", label, primary), cx, |this, _, cx| this.sign_in(cx))))
+            }
         }
     }
 
@@ -235,7 +301,7 @@ impl Home {
                     .child(ui::body("No other computers on your tailnet yet. They show up here as soon as they're signed in.")),
             );
         }
-        for (i, p) in computers.iter().take(6).enumerate() {
+        for (i, p) in computers.iter().take(3).enumerate() {
             list = list.child(ui::appear(
                 ("peer-in", i),
                 i as u64 * 90,
@@ -256,34 +322,61 @@ impl Home {
                     .child(ui::badge(if p.online { "Online" } else { "Offline" }, if p.online { ui::GREEN } else { ui::MUTED })),
             ));
         }
+        // A few are enough to show it works; the home page lists them all.
+        if computers.len() > 3 {
+            list = list.child(ui::body(format!("and {} more", computers.len() - 3)).pl(px(46.)));
+        }
         let link = format!("{}/releases/latest", super::REPO);
+        let account = match &self.ts {
+            Ts::Running(s) => s.user.clone(),
+            _ => String::new(),
+        };
+        let same = if account.is_empty() { "the same account".to_string() } else { format!("the same account ({account})") };
+        // A message to yourself with the link, opened in your mail app: then just click it there.
+        let mail = format!(
+            "mailto:{}?subject={}&body={}",
+            percent(&account),
+            percent("Deskbridge for my other computer"),
+            percent(&format!(
+                "Open this on the other computer to download Deskbridge:\n{link}\n\nThen install it, open it, and sign in to Tailscale with {same}."
+            ))
+        );
         div()
             .flex()
             .flex_col()
             .gap(px(14.))
             .child(ui::title("Your other computers"))
-            .child(ui::body(
-                "Install Tailscale and Deskbridge on each computer you want to use, and sign in to Tailscale with \
-                 the same account. They appear here by themselves.",
-            ))
+            .child(ui::body("Every computer you want to use together needs Tailscale and Deskbridge. They show up here as soon as they're set up."))
             .child(ui::card().child(list))
             .child(
-                ui::card().child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .child(ui::subtitle("Get Deskbridge on another computer"))
-                                .child(ui::body("Windows, macOS and Ubuntu, from the releases page.")),
-                        )
-                        .child(self.control("copy-link", ui::button("copy-link", "Copy link", false), cx, move |this, _, cx| this.copy(&link, cx))),
-                ),
+                ui::card()
+                    .gap(px(12.))
+                    .child(ui::subtitle("Set up another computer"))
+                    .child(
+                        div().flex().flex_col().gap(px(6.)).children(
+                            [
+                                "On the other computer, open the download link. Email it to yourself, or copy it.".to_string(),
+                                "Download Deskbridge for that computer, install it and open it.".to_string(),
+                                format!("Follow the same steps there, and sign in to Tailscale with {same}."),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, t)| {
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .child(div().w(px(16.)).flex_none().text_size(px(13.)).text_color(rgb(ui::MUTED)).child(format!("{}.", i + 1)))
+                                    .child(ui::body(t).flex_1().min_w(px(0.)))
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(self.control("mail-link", ui::button("mail-link", "Email me the link", false), cx, move |_, _, cx| cx.open_url(&mail)))
+                            .child(self.control("copy-link", ui::button("copy-link", "Copy link", false), cx, move |this, _, cx| this.copy(&link, cx))),
+                    ),
             )
     }
 
@@ -370,4 +463,25 @@ impl Home {
                 )
             })
     }
+}
+
+/// While Tailscale's installer runs: what you might be asked.
+fn installing_hint() -> &'static str {
+    if cfg!(windows) {
+        "If Windows asks whether to allow changes, click Yes."
+    } else if cfg!(target_os = "macos") {
+        "Follow the installer window: Continue, Install, then your Mac's password."
+    } else {
+        "Enter your password when your computer asks."
+    }
+}
+
+/// For a mailto: link.
+fn percent(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'@' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }

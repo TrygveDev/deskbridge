@@ -9,7 +9,7 @@ mod prompts;
 mod updates;
 
 use std::collections::HashMap;
-use std::process::{Child, Command};
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -85,6 +85,18 @@ impl Watch {
     }
 }
 
+/// After installing Tailscale for you: what's still to do, done as soon as it can be.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum AfterInstall {
+    Nothing,
+    /// The installer is running.
+    Waiting,
+    /// Installed: start the app if it isn't running.
+    Open,
+    /// Started: sign in once it asks.
+    SignIn,
+}
+
 /// A short message at the bottom of the window.
 struct Toast {
     text: String,
@@ -104,8 +116,10 @@ struct Home {
     approval: Option<(u64, WindowHandle<Approval>)>,
     banner: Option<WindowHandle<Banner>>,
     menu_open: bool,
-    /// Tailscale being installed (Windows, winget), and when we asked to sign in.
-    installing: Option<Child>,
+    /// Tailscale being installed for you, and what's left to do after (open it, sign in).
+    ts_installer: crate::tailscale_setup::Installer,
+    after_install: AfterInstall,
+    /// When we asked to sign in.
     signing_in: Option<Instant>,
     opened_login: bool,
     toast: Option<Toast>,
@@ -246,12 +260,22 @@ impl Home {
             changed |= p != self.permissions;
             self.permissions = p;
         }
-        // Tailscale being installed: done when winget exits (the state follows by itself).
-        if let Some(child) = self.installing.as_mut()
-            && !matches!(child.try_wait(), Ok(None))
-        {
-            self.installing = None;
-            changed = true;
+        // Tailscale just installed: look at it now, then open it and sign in without more clicks.
+        if self.after_install == AfterInstall::Waiting && self.ts_installer.progress() == crate::tailscale_setup::Progress::Done {
+            self.after_install = AfterInstall::Open;
+            self.watch.nudge();
+        }
+        match (self.after_install, &self.ts) {
+            (AfterInstall::Open, Ts::Stopped) => {
+                tailscale::open_app();
+                self.after_install = AfterInstall::SignIn;
+            }
+            (AfterInstall::Open | AfterInstall::SignIn, Ts::NeedsLogin { .. }) => {
+                self.after_install = AfterInstall::Nothing;
+                self.sign_in(cx);
+            }
+            (_, Ts::Running(_)) => self.after_install = AfterInstall::Nothing,
+            _ => {}
         }
         // Asked to sign in: open the sign-in page once Tailscale has one.
         if let (Some(at), Ts::NeedsLogin { url: Some(url) }) = (self.signing_in, &self.ts)
@@ -420,12 +444,12 @@ impl Home {
     // Tailscale setup actions.
 
     fn install_tailscale(&mut self, cx: &mut Context<Self>) {
-        match tailscale::install() {
-            Some(child) => {
-                self.installing = Some(child);
-                cx.notify();
-            }
-            None => cx.open_url(tailscale::download_url()),
+        if crate::tailscale_setup::can_install() {
+            self.ts_installer.start();
+            self.after_install = AfterInstall::Waiting;
+            cx.notify();
+        } else {
+            cx.open_url(tailscale::download_url());
         }
     }
 
@@ -644,7 +668,11 @@ pub fn run(minimized: bool, updated: bool) {
                         approval: None,
                         banner: None,
                         menu_open: false,
-                        installing: None,
+                        ts_installer: {
+                            let watch = watch.clone();
+                            crate::tailscale_setup::Installer::new(Arc::new(move || watch.wake()))
+                        },
+                        after_install: AfterInstall::Nothing,
                         signing_in: None,
                         opened_login: false,
                         toast: None,
