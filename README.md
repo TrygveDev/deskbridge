@@ -93,6 +93,16 @@ When the network can't keep up with a burst (a big keyframe on a slow uplink), s
 
 Each chart is drawn from the viewer's `--stats-log` output by [`docs/charts/make_charts.py`](docs/charts/make_charts.py).
 
+## Compared with other remote-desktop tools
+
+<div align="center">
+<img src="docs/charts/comparison.svg" width="900" alt="Comparison table: what each tool needs to connect, where the screen travels, open source, free for personal use, which OSes can be controlled">
+</div>
+
+The table is drawn from each tool's own documentation ([TeamViewer](https://www.teamviewer.com/en-us/global/support/knowledge-base/teamviewer-classic/licensing/personal-use/commercial-use-suspected), [Parsec](https://flathub.org/apps/com.parsecgaming.parsec), [Windows Remote Desktop](https://learn.microsoft.com/en-us/answers/questions/2193146/why-is-my-window-11-home-not-allowing-me-to-remote), [RustDesk](https://github.com/rustdesk/rustdesk-server)) as of December 2026. Spotted something out of date? Please open an issue.
+
+**Latency isn't in the table on purpose.** Vendors measure latency in different ways, so their numbers can't be compared with each other. [`tools/latency-probe`](docs/LATENCY.md) measures any of these apps the same way, glass to glass, from the pixels on screen. Measured comparisons will appear here as they're run on the same computers and network.
+
 ## How it works
 
 ```

@@ -93,7 +93,57 @@ def bars(name, title, subtitle, rows, width=760):
     (OUT / name).write_text("\n".join(parts), encoding="utf-8")
 
 
+# Facts about other tools, as their own pages describe them (December 2026); corrections welcome.
+COMPARISON_COLS = ["To connect you need", "Your screen travels", "Open source", "Free for personal use", "Can be controlled"]
+COMPARISON = [
+    ("Deskbridge", ["Tailscale (free)", "Direct, else Tailscale relay", "Yes (MIT)", "Yes", "Windows, macOS"], True),
+    ("TeamViewer", ["ID + password", "Direct, else vendor relay", "No", "Yes, non-commercial", "Windows, macOS, Linux"], False),
+    ("Parsec", ["Parsec account", "Direct, else relay", "No", "Yes", "Windows, macOS"], False),
+    ("Chrome Remote Desktop", ["Google account", "Direct, else Google relay", "No", "Yes", "Windows, macOS, Linux"], False),
+    ("Windows Remote Desktop", ["Open ports or a VPN", "Direct", "No", "Host needs Windows Pro", "Windows Pro"], False),
+    ("RustDesk", ["ID + password", "Public or self-hosted relay", "Yes (AGPL)", "Yes", "Windows, macOS, Linux"], False),
+]
+
+
+def table(name, title, subtitle, cols, rows, width=980):
+    first, top, row_h = 190, 104, 40
+    colw = (width - first - 24) / len(cols)
+    height = top + row_h * len(rows) + 20
+    parts = [
+        f"<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='{height}' viewBox='0 0 {width} {height}' {FONT}>",
+        f"<rect x='0.5' y='0.5' width='{width-1}' height='{height-1}' rx='14' fill='#ffffff' stroke='#e3e6ec'/>",
+        f"<text x='24' y='32' font-size='17' font-weight='600' fill='#111827'>{title}</text>",
+        f"<text x='24' y='52' font-size='12.5' fill='#5b6472'>{subtitle}</text>",
+    ]
+    for j, c in enumerate(cols):
+        x = first + j * colw + 8
+        parts.append(f"<text x='{x:.0f}' y='{top-16}' font-size='11.5' font-weight='600' fill='#5b6472'>{c}</text>")
+    for i, (name_, cells, ours) in enumerate(rows):
+        y = top + i * row_h
+        if ours:
+            parts.append(f"<rect x='12' y='{y-2}' width='{width-24}' height='{row_h-4}' rx='8' fill='#eef3ff' stroke='#c9d8ff'/>")
+        elif i % 2 == 0:
+            parts.append(f"<rect x='12' y='{y-2}' width='{width-24}' height='{row_h-4}' rx='8' fill='#f7f8fa'/>")
+        weight = "700" if ours else "600"
+        colour = BLUE if ours else "#111827"
+        parts.append(f"<text x='24' y='{y+22}' font-size='13' font-weight='{weight}' fill='{colour}'>{name_}</text>")
+        for j, cell in enumerate(cells):
+            x = first + j * colw + 8
+            good = cell.startswith("Yes")
+            fill = "#0f7a3d" if good else "#374151"
+            parts.append(f"<text x='{x:.0f}' y='{y+22}' font-size='12' fill='{fill}'>{cell}</text>")
+    parts.append("</svg>")
+    (OUT / name).write_text("\n".join(parts), encoding="utf-8")
+
+
 def main():
+    table(
+        "comparison.svg",
+        "How Deskbridge compares",
+        "From each tool's own documentation, December 2026. Latency isn't compared here: see the README for why.",
+        COMPARISON_COLS,
+        COMPARISON,
+    )
     chart(
         "latency-wifi.svg",
         "Latency, Mac on Wi-Fi → PC, while scrolling",

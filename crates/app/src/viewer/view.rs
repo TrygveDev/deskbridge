@@ -755,18 +755,25 @@ impl Render for Viewer {
         let status = self.shared.status();
         let streaming = status.phase == Phase::Streaming;
         let name = if !status.host_name.is_empty() { status.host_name.clone() } else { status.host.clone() };
-        let message = match &status.phase {
+        // (icon, colour, spinning, title, detail), while there's no picture.
+        let message: Option<(&'static str, u32, bool, String, String)> = match &status.phase {
             Phase::Streaming => None,
             Phase::Connecting => Some((
+                "cast",
+                ui::ACCENT,
+                true,
                 format!("Connecting to {name}…"),
                 "Deskbridge has to be running there, with “Allow remote control” on.".to_string(),
             )),
             Phase::Waiting => Some((
+                "shield",
+                ui::AMBER,
+                true,
                 format!("Waiting for {name} to accept…"),
-                "Someone at that computer needs to allow this connection.".to_string(),
+                "Someone at that computer needs to click Allow.".to_string(),
             )),
-            Phase::Ended(why) => Some((why.clone(), "Trying again…".to_string())),
-            Phase::Failed(why) => Some((why.clone(), String::new())),
+            Phase::Ended(why) => Some(("refresh", ui::AMBER, true, why.clone(), "Trying again…".to_string())),
+            Phase::Failed(why) => Some(("x-circle", ui::RED, false, why.clone(), String::new())),
         };
         let controls = self.render_controls(&status, window, cx);
         let video = if streaming { platform::video_element(&self.shared) } else { None };
@@ -802,23 +809,38 @@ impl Render for Viewer {
             .capture_any_mouse_up(cx.listener(|this, e: &MouseUpEvent, window, _| this.on_button(e.button, e.position, false, window)))
             .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, window, _| this.on_scroll(e, window)))
             .children(video.map(|v| div().absolute().size_full().child(v)))
-            .children(message.map(|(title, detail)| {
-                div()
-                    .absolute()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgba(0xffffffcc))
-                            .child(SharedString::from(title)),
-                    )
-                    .child(div().text_size(px(12.)).text_color(rgba(0xffffff66)).child(SharedString::from(detail)))
+            .children(message.map(|(icon, colour, busy, title, detail)| {
+                let phase_key = format!("phase-{icon}");
+                div().absolute().size_full().flex().items_center().justify_center().child(ui::appear(
+                    SharedString::from(phase_key),
+                    0,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(ui::logo(64.))
+                        .child(
+                            div()
+                                .mt(px(8.))
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(if busy {
+                                    ui::spinner("phase-spin", 16., colour).into_any_element()
+                                } else {
+                                    ui::icon(icon, 16.).text_color(rgb(colour)).into_any_element()
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(16.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgba(0xffffffdd))
+                                        .child(SharedString::from(title)),
+                                ),
+                        )
+                        .child(div().text_size(px(12.5)).text_color(rgba(0xffffff70)).child(SharedString::from(detail))),
+                ))
             }))
             .when(streaming && self.settings.stats, |d| d.child(self.render_stats(&status)))
             .child(controls)
